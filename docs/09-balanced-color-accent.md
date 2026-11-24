@@ -71,3 +71,13 @@ No continuous motion. No clip-path. No stagger. Reduced motion keeps color feedb
 - Check Lighthouse accessibility and best practices.
 - Check reduced motion.
 - Check the logo, headline, form, rows, and detail remain readable.
+
+## Final renders
+
+![Balanced color ledger on desktop](balanced-color/ledger-desktop.jpg)
+
+![Balanced color detail on desktop](balanced-color/detail-desktop.jpg)
+
+![Balanced color ledger on mobile](balanced-color/ledger-mobile.png)
+
+![Balanced color detail on mobile](balanced-color/detail-mobile.png)
