@@ -1,0 +1,63 @@
+import { Effect, Exit } from 'effect'
+import { describe, expect, test } from 'vitest'
+
+import { parseConfig } from './config'
+
+const validEnvironment = {
+  VITE_RPC_URL: 'http://127.0.0.1:8545',
+  VITE_CHAIN_ID: '31337',
+  VITE_FACTORY_ADDRESS: '0x5FbDB2315678afecb367f032d93F642f64180Aa3',
+  VITE_DEPLOYMENT_BLOCK: '12',
+  VITE_NETWORK_NAME: 'Anvil',
+}
+
+describe('Vite configuration boundary', () => {
+  test('maps VITE names and parses chain values', async () => {
+    const result = await Effect.runPromise(
+      Effect.exit(parseConfig(validEnvironment)),
+    )
+
+    if (Exit.isSuccess(result)) {
+      expect(result.value).toEqual({
+        rpcUrl: validEnvironment.VITE_RPC_URL,
+        chainId: 31337,
+        factoryAddress: validEnvironment.VITE_FACTORY_ADDRESS,
+        deploymentBlock: 12n,
+        networkName: 'Anvil',
+      })
+    }
+  })
+
+  test('rejects a missing RPC URL', async () => {
+    const result = await Effect.runPromise(
+      Effect.exit(
+        parseConfig({ ...validEnvironment, VITE_RPC_URL: undefined }),
+      ),
+    )
+
+    expect(Exit.isFailure(result)).toBe(true)
+  })
+
+  test('rejects the zero factory address', async () => {
+    const result = await Effect.runPromise(
+      Effect.exit(
+        parseConfig({
+          ...validEnvironment,
+          VITE_FACTORY_ADDRESS: '0x0000000000000000000000000000000000000000',
+        }),
+      ),
+    )
+
+    expect(Exit.isFailure(result)).toBe(true)
+  })
+
+  test('rejects a non-numeric chain ID', async () => {
+    const result = await Effect.runPromise(
+      Effect.exit(
+        parseConfig({ ...validEnvironment, VITE_CHAIN_ID: 'anvil' }),
+      ),
+    )
+
+    expect(Exit.isFailure(result)).toBe(true)
+  })
+})

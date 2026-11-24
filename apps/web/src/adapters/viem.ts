@@ -616,13 +616,16 @@ export const makeChainService = (config: AppConfig): ChainService => {
         chain,
         transport: custom(provider),
       })
-      const creationDeposit = yield* rpcEffect('read factory deposit', () =>
-        publicClient.readContract({
-          address: config.factoryAddress,
-          abi: factoryContractAbi,
-          functionName: 'creationDeposit',
-        }),
-      )
+      const creationDeposit =
+        intent._tag === 'CreateCampaign'
+          ? yield* rpcEffect('read factory deposit', () =>
+              publicClient.readContract({
+                address: config.factoryAddress,
+                abi: factoryContractAbi,
+                functionName: 'creationDeposit',
+              }),
+            )
+          : 0n
       const submitWrite = (): Promise<Hash> =>
         TransactionIntent.match(intent, {
           CreateCampaign: ({

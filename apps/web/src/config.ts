@@ -20,7 +20,7 @@ const ChainId = Schema.Number.pipe(
   ),
 )
 
-const DeploymentBlock = Schema.BigIntFromString.check(
+const DeploymentBlock = Schema.BigInt.check(
   Schema.isGreaterThanOrEqualToBigInt(0n),
 )
 
@@ -29,6 +29,14 @@ const FactoryAddress = Address.check(Schema.isPattern(/^(?!0x0{40}$)/))
 const NetworkName = Schema.String.pipe(
   Schema.refine((value: string): value is string => value.trim().length > 0),
 )
+
+const ViteEnvironment = Schema.Struct({
+  VITE_RPC_URL: Schema.String,
+  VITE_CHAIN_ID: Schema.NumberFromString,
+  VITE_FACTORY_ADDRESS: Schema.String,
+  VITE_DEPLOYMENT_BLOCK: Schema.BigIntFromString,
+  VITE_NETWORK_NAME: Schema.String,
+})
 
 /** Parsed Vite environment values consumed by the chain adapter. */
 export const AppConfig = Schema.Struct({
@@ -48,16 +56,26 @@ export class ConfigError extends Data.TaggedError('ConfigError')<{
   readonly message: string
 }> {}
 
+const decodeViteEnvironment = Schema.decodeUnknownEffect(ViteEnvironment)
 const decodeConfig = Schema.decodeUnknownEffect(AppConfig)
 
 /**
- * Parses an unknown environment record into validated configuration.
+ * Parses Vite's environment record into validated application configuration.
  * @param input Raw environment values from the Vite boundary.
  */
 export const parseConfig = (
   input: unknown,
 ): Effect.Effect<AppConfig, ConfigError> =>
-  decodeConfig(input).pipe(
+  decodeViteEnvironment(input).pipe(
+    Effect.flatMap(environment =>
+      decodeConfig({
+        rpcUrl: environment.VITE_RPC_URL,
+        chainId: environment.VITE_CHAIN_ID,
+        factoryAddress: environment.VITE_FACTORY_ADDRESS,
+        deploymentBlock: environment.VITE_DEPLOYMENT_BLOCK,
+        networkName: environment.VITE_NETWORK_NAME,
+      }),
+    ),
     Effect.mapError(
       () =>
         new ConfigError({
