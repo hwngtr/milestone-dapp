@@ -71,7 +71,7 @@ export const parseConfig = (
       decodeConfig({
         rpcUrl: environment.VITE_RPC_URL,
         chainId: environment.VITE_CHAIN_ID,
-        factoryAddress: environment.VITE_FACTORY_ADDRESS,
+        factoryAddress: environment.VITE_FACTORY_ADDRESS.toLowerCase(),
         deploymentBlock: environment.VITE_DEPLOYMENT_BLOCK,
         networkName: environment.VITE_NETWORK_NAME,
       }),
