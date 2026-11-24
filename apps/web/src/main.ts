@@ -39,7 +39,8 @@ import {
   TransactionState,
   WalletState,
 } from './model'
-import { applicationView, mastheadView, transactionFeedbackView } from './view'
+import { applicationView } from './view'
+import { mastheadView, transactionFeedbackView } from './view/shell'
 
 export const Model = DomainModel
 /** Root application state encoded for Foldkit DevTools. */

@@ -3,6 +3,16 @@
 Three diagrams carry this document: `system-architecture-min.png`, `campaign-lifecycle.png`,
 `tx-lifecycle.png`.
 
+## Implementation status
+
+Weeks 5-6 ship a Foldkit 0.171.0 client with Effect 4.1.5 and viem 2.58.6. The client reads Anvil
+or an Alchemy RPC endpoint directly. It uses the injected EIP-1193 provider for writes. One
+`ChainService` port separates domain code from viem.
+
+The project defers D1, R2, Alchemy webhooks, a Cloudflare Worker, Turnstile, and a production
+indexer. The projection design remains below because it explains the original locality and ingest
+argument. It is not part of the current runtime.
+
 ## Shape of the system
 
 Two planes, one boundary.
@@ -22,34 +32,38 @@ when it does.
 |---|---|---|
 | `CampaignFactory` | Campaign creation, registry, clone deployment | Funds of any campaign |
 | `Campaign` (clone) | Contributions, milestone state, challenge window, veto⇒cancel, payouts, refunds | Anything outside its own campaign |
-| React + Vite app | Rendering, form validation, intent display | Signing, balances, truth about state |
-| Effect-TS tx machine | Transaction state and typed errors | Business rules (those live in the contract) |
-| Edge gateway Worker | `/rpc`: key hiding, `eth_*` allowlist, per-IP budget. `/api`: domain reads from D1. `/webhooks/alchemy`: HMAC-verified event ingest | Keys, funds, authority over state |
-| Ingest (webhook + cron reconciler) | Event delivery into the projection; INV-1 checking (`getBalance` vs projected totals) | Authority; rebuildable from genesis |
-| D1 | Event projection: campaign lists, history, locality | Source of truth |
-| R2 | Cover images, evidence files | Integrity (the hash lives on-chain) |
-| Turnstile | Anti-spam on campaign creation | Contract-level anti-spam (it cannot be) |
+| Foldkit + Vite app | Rendering, form validation, intent display | Signing, balances, truth about state |
+| Effect transaction machine | Transaction state and typed errors | Business rules, which live in the contract |
+| ChainService + viem adapter | RPC reads, wallet writes, receipt polling | Domain rules or a second provider port |
+| Edge gateway Worker, deferred | `/rpc`: key hiding, `eth_*` allowlist, per-IP budget. `/api`: D1 reads. `/webhooks/alchemy`: verified ingest | Keys, funds, authority over state |
+| Ingest, deferred | Event delivery into the projection and INV-1 checking | Authority. Rebuildable from genesis |
+| D1, deferred | Event projection: campaign lists, history, locality | Source of truth |
+| R2, deferred | Cover images and evidence files | Integrity. The hash lives on-chain |
+| Turnstile, deferred | Anti-spam on campaign creation | Contract-level anti-spam |
 
 ## Why these technologies
 
 | Layer | Choice | Why | Rejected |
 |---|---|---|---|
-| Contracts | Solidity 0.8.x, Foundry | Graded requirement; fuzz and invariant testing; gas snapshots | Hardhat (slower tests), Vyper (less tooling) |
-| Chain | zkSync Sepolia primary, Ethereum Sepolia baseline | L2 is the only place the cost model works; L1 baseline gives the comparison | L1 only (cost model forbids it) |
-| Frontend | React + Vite + wagmi/viem | viem is the current typed client; wagmi handles connector and chain state | Ethers.js (heavier types), vanilla JS (no state model) |
-| Tx state | Effect-TS | Pending/success/failure is a typed state machine with retries and tagged errors | `useState` booleans (show "success" before a receipt) |
-| Edge | Cloudflare Workers, one gateway | One trust boundary for `/rpc`, `/api`, and webhook ingest; keeps the RPC key off the client, costs nothing at this scale | Next.js server routes (needs a server), client-side RPC (leaks the key), two separate Workers (two key stores, two rate limiters) |
-| Storage | R2 + D1 | Object storage with hash anchoring; event projection that is a *locality guarantee*, not a cache: reads survive any provider outage | IPFS (pinning problem), Postgres (a server for no benefit) |
-| Ingest | Alchemy webhooks + Cloudflare Cron reconciler | At-least-once delivery forces an idempotent, order-tolerant consumer — the transferable event-driven lesson; the reconciler closes delivery gaps and doubles as the INV-1 checker | Go indexer (hours of websocket plumbing for the same projection) |
+| Contracts | Solidity 0.8.x, Foundry | Graded requirement. Fuzz and invariant testing. Gas snapshots | Hardhat (slower tests), Vyper (less tooling) |
+| Chain | zkSync Sepolia primary, Ethereum Sepolia baseline | L2 is the only place the cost model works. L1 baseline gives the comparison | L1 only (cost model forbids it) |
+| Frontend | Foldkit + Vite + Effect | One Model and Message union keep wallet, reads, forms, and writes explicit | React state booleans that report success before a receipt |
+| Tx state | Effect 4 | Effect types each state and uses tagged errors | `useState` booleans |
+| RPC | viem + Alchemy HTTP | Typed contract calls, event parsing, and receipt polling against Anvil or Alchemy | Ethers.js and a custom RPC layer |
+| Edge, deferred | Cloudflare Workers | One boundary for `/rpc`, `/api`, and webhook ingest in the planned projection | Next.js server routes and two separate Workers |
+| Storage, deferred | R2 + D1 | Hash-anchored files and a projection that can survive a provider outage | IPFS and Postgres |
+| Ingest, deferred | Alchemy webhooks + Cloudflare Cron | At-least-once delivery requires an idempotent consumer. The reconciler closes gaps | A Go indexer |
 
 Hugo is a static site generator. It cannot sign transactions or hold wallet state, so it is not
 the dApp frontend. It is used only for the project page that links the report, demo video, and
 deployment addresses.
 
-Exactly one file imports anything Alchemy-specific: the provider adapter, which implements a
-`ChainProvider` port (`getLogs`, `getReceipt`, `simulate`, `blockNumber`). Anvil and a public RPC
-implement the same port, so "which provider" is a config value and the vendor is a hidden
-implementation detail, testable against Anvil.
+Only `apps/web/src/adapters/viem.ts` imports viem. It implements the `ChainService` port for
+wallet snapshots, contract reads, log parsing, writes, and receipts. `config.ts` selects Anvil or
+an Alchemy HTTP endpoint. The provider vendor stays outside the domain modules.
+
+A browser-visible Alchemy key is not secret. The deployment must restrict it to the app domain and
+set a spending limit. The deferred Worker would move key handling to a server boundary.
 
 ## On-chain design
 
@@ -108,60 +122,62 @@ consent; dissent is a signal.
 
 ## Off-chain design
 
-Every read belongs to one of two partitions:
+### Implemented in Weeks 5-6
 
-- **Facts we own** — campaign history, milestone states, contribution weights, objection counts,
-  evidence hashes. Derived from events, projected into D1. A *locality guarantee*, not a cache:
-  they survive any provider outage.
-- **Liveness we rent** — current block height, receipts for in-flight transactions, simulation.
-  Ephemeral and provider-dependent, replaceable in seconds.
+The client reads the configured JSON-RPC endpoint directly. viem loads `CampaignCreated` logs from
+the deployment block, reads campaign and milestone views at one latest block, and polls transaction
+receipts. The root Model stores the latest block timestamp. Deadline and challenge-window status
+use that timestamp, not browser time.
 
-Read path: UI to `/api` on the gateway to D1 (projection). Events reach D1 two ways — an
-Alchemy custom webhook (HMAC-verified, idempotency-keyed) and a Cloudflare Cron reconciler that
-pages `eth_getLogs` from the last applied block through the same projection function. The
-reconciler closes delivery gaps and doubles as the INV-1 checker: it compares `getBalance`
-against projected totals and logs a violation as an event. One writer to D1 — the projection
-function — so no split ownership. If D1 is empty or unavailable, the UI falls back to `/rpc`
-direct reads and labels the data as slow. The fallback keeps the edge non-authoritative.
+The write path is UI Message, Effect Command, `ChainService`, viem wallet client, injected
+EIP-1193 provider, RPC node, then contract. The wallet signs locally. The client never handles a
+private key. A successful write reaches `Confirmed` only after viem returns a successful receipt.
 
-The UI never subscribes to a websocket. It polls `/api` every 2–4 s while the page is focused;
-the tx machine polls `/rpc` receipts on a 2 s backoff. SSE from the gateway is a one-evening
-upgrade if the course demo wants push, never a day-one subsystem.
+The UI refreshes the ledger, factory time, and selected campaign after a receipt. It does not use a
+websocket. A focused campaign refreshes on a four-second timer. Wallet events request a fresh
+account and chain snapshot.
 
-Write path: UI to wagmi to wallet to `/rpc` to node to contract. The gateway never sees a
-private key. It sees a signed transaction, forwards it, and cannot alter it. It may refuse to
-forward (budget exhausted), which is a UX failure, not a correctness failure, because the user
-can point at another provider.
+### Deferred projection design
 
-D1 tables: `campaigns`, `contributions`, `milestones`, `objections`. Written only by the
-projection function, which both the webhook and the reconciler call. Rebuild: truncate and
-replay from the deployment block. The ingest is disposable by design.
+The original service-plane argument remains valid. Campaign history, milestone states, objection
+weights, and evidence hashes are facts the project can rebuild from events. A D1 projection gives
+those facts locality during a provider outage. Block height and transaction receipts are liveness
+that the project rents from an RPC provider.
+
+The planned read path is UI to `/api` on a Cloudflare Worker, then D1. Alchemy webhooks and a
+Cloudflare Cron reconciler would both call one idempotent projection function. The reconciler would
+replay from the last applied block and compare `getBalance` with projected totals for INV-1.
+Rebuild would truncate the projection and replay from the deployment block.
+
+D1 tables would be `campaigns`, `contributions`, `milestones`, and `objections`. R2 would hold files
+while the chain keeps the evidence hash. Neither service is required for the current client.
 
 ## Trust boundary and degradation
 
 | Failure | Effect | System behaviour |
 |---|---|---|
-| D1 down | Domain lists fail | `/api` fails closed; UI falls back to `/rpc` reads and labels data as slow |
-| Webhook down or dropped | D1 serves stale rows | The reconciler replays `eth_getLogs` from the last applied block; idempotency keys make replay safe |
-| Duplicate or reordered webhook | Same | Idempotent apply; order tolerance per event |
-| RPC provider down | Liveness reads fail | Provider adapter fails over to the next provider; the project plan keeps a public RPC and Anvil in the list |
-| Wallet rejects | No transaction | Typed `UserRejected` error, no state change, retry offered |
-| Sequencer delays | Slow inclusion | `not seen` state with polling, no false success |
-| Reorg | Rolled-back state | `finalized` to `stale`, data refetched |
-| R2 object deleted | Evidence unavailable | Hash remains; UI shows "evidence unavailable, hash on-chain" |
-| Contract bug | Permanent | No admin key, no upgrade. Tests are the only safety net |
+| RPC provider down | Reads and receipt polling fail | Adapter returns a typed RPC error. The UI offers a retry for reads |
+| Wallet rejects | No transaction hash | Client sets the transaction to `WalletRejected`. No receipt is claimed |
+| Wallet is on the wrong chain | Write attempt | Client disables writes, shows the expected chain, and offers a network switch |
+| Receipt delay | Transaction remains pending | viem polls every two seconds. The UI never reports success early |
+| Reorg | Latest reads can change | Client refreshes chain state. It does not claim finalized-depth finality |
+| D1 down, deferred | Projection reads would fail | Planned Worker would fall back to direct RPC reads |
+| Webhook dropped, deferred | Projection would become stale | Planned Cron reconciler would replay from the last applied block |
+| R2 object deleted, deferred | Evidence file would be unavailable | Chain keeps the hash. The UI can show the hash without the file |
+| Contract bug | Permanent | No admin key and no upgrade. Tests are the only safety net |
 
 ## Deployment topology
 
 | Environment | Chain | Frontend | Ingest | Purpose |
 |---|---|---|---|---|
-| Local | Anvil (chain id 31337) | Vite dev server | optional | Development, `make demo` |
-| Preview | zkSync Sepolia | Cloudflare preview URL | optional | Course demo |
-| Baseline | Ethereum Sepolia | Cloudflare production URL | yes | Measured gas comparison for the report |
+| Local | Anvil, chain 31337 | Vite dev server | none | Development and `make demo` |
+| Sepolia baseline | Ethereum Sepolia | Static Vite build with Alchemy RPC | none | Planned measured-gas comparison |
+| zkSync Sepolia | zkSync Sepolia | Static Vite build | none | Planned L2 demo |
+| Cloudflare preview | Any supported chain | Cloudflare deployment | D1, R2, webhooks | Deferred |
 
-Gas and cost results are recorded per environment in the report, with block numbers. Alchemy
-zkSync Sepolia support is verified during Week 5 setup; if the network is unavailable, the
-provider port points zkSync at an alternative RPC and the baseline deployment is unaffected.
+The current client has no public deployment. Gas and cost results must be recorded per environment
+in the report, with block numbers. A future Worker can add key restrictions, a projection, and file
+storage without changing the `ChainService` boundary.
 
 ## Open questions
 
@@ -196,31 +212,38 @@ Implementation revealed a handful of gaps in the pinned Week 1–2 interfaces. A
 
 ```mermaid
 flowchart TB
-  subgraph S["Service plane (disposable)"]
+  subgraph S["Service plane, current client"]
     direction LR
-    C["Client"]
-    GW["Edge gateway: /rpc, /api, /webhooks"]
-    D1[("D1 projection")]
+    C["Foldkit client"]
+    V["Effect ChainService + viem"]
+    W["MetaMask"]
+    RPC["Alchemy or Anvil RPC"]
+    C --> V
+    W -->|"signed writes"| V
+    V -->|"reads and receipts"| RPC
   end
-  subgraph T["Trust plane (authoritative, public)"]
+  subgraph T["Trust plane, authoritative"]
     direction LR
-    ALC["Alchemy + fallback providers"]
     N["JSON-RPC node"]
     F["CampaignFactory"]
     M["Campaign clone"]
-    V["Funds"]
+    Funds["Escrowed ETH"]
+    RPC --> N
+    N --> F
+    N --> M
+    M --> Funds
   end
-  C --> GW
-  GW -->|"liveness: receipts, height"| ALC
-  ALC --> N
-  N --> F
-  N --> M
-  M --> V
-  ALC -->|"webhook events"| GW
-  GW -->|"idempotent apply"| D1
-  D1 -->|"facts we own"| C
+  subgraph D["Deferred service plane"]
+    direction LR
+    GW["Cloudflare Worker"]
+    D1[("D1 projection")]
+    R2[("R2 files")]
+    RPC -.->|"planned webhook"| GW
+    GW --> D1
+    GW --> R2
+    D1 -.->|"planned domain reads"| C
+  end
 ```
 
-The line between the two subgraphs is the trust boundary. The service plane may lie, stall, or
-vanish. The trust plane is the source of truth. Facts flow chain → projection → domain API;
-liveness is rented from whichever provider answers.
+The current client reaches the trust plane through one configured RPC endpoint. The deferred
+services add locality and file storage. They do not gain authority over contract state or funds.

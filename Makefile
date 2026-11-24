@@ -1,4 +1,4 @@
-.PHONY: test snapshot anvil deploy-local demo
+.PHONY: test snapshot anvil deploy-local demo web-install web-dev web-test web-typecheck web-lint web-build web-check
 
 test:
 	forge test -vvv
@@ -14,3 +14,23 @@ deploy-local:
 
 demo:
 	bash deploy/demo.sh
+
+web-install:
+	pnpm --dir apps/web install --frozen-lockfile
+
+web-dev:
+	pnpm --dir apps/web dev
+
+web-test:
+	pnpm --dir apps/web test
+
+web-typecheck:
+	pnpm --dir apps/web typecheck
+
+web-lint:
+	pnpm --dir apps/web lint
+
+web-build:
+	pnpm --dir apps/web build
+
+web-check: web-typecheck web-lint web-test web-build

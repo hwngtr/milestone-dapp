@@ -317,6 +317,19 @@ export const walletStateFromSnapshot = (
   })
 
 /**
+ * Reports whether the wallet is connected to the configured network.
+ * @param wallet Current wallet state.
+ */
+export const walletCanWrite = (wallet: WalletState): boolean =>
+  WalletState.match(wallet, {
+    Disconnected: () => false,
+    Connecting: () => false,
+    Connected: () => true,
+    WrongNetwork: () => false,
+    Failed: () => false,
+  })
+
+/**
  * Returns the connected account without exposing wallet state branching.
  * @param model Root application Model.
  */

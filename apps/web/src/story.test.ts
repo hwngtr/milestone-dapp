@@ -36,6 +36,12 @@ const rpcFailure: ActionError = {
   retryable: true,
 }
 
+const futureDeadline = new Date(
+  Number((testData.factoryInfo.chainTimestamp + 172_800n) * 1000n),
+)
+  .toISOString()
+  .slice(0, 16)
+
 describe('root update', () => {
   test('init starts wallet, campaign, and factory reads', () => {
     const result = init(testData.config)
@@ -368,6 +374,68 @@ describe('root update', () => {
         Message.FailedSubmitTransaction({
           intent: TransactionIntent.Withdraw({
             campaign: testData.campaignSummary.address,
+          }),
+          error: rejection,
+        }),
+      ),
+    )
+  })
+
+  test('creation validates milestone amounts against chain time', () => {
+    const invalidModel = modifyFields(testData.connectedModel, {
+      createForm: form =>
+        modifyFields(form, {
+          title: () => 'Tool library',
+          goalEth: () => '10',
+          deadline: () => futureDeadline,
+          challengeWindowDays: () => '5',
+          milestoneAmountsEth: () => '4, 3, 2',
+        }),
+    })
+    story(
+      update,
+      given(invalidModel),
+      message(Message.SubmittedCreateCampaign()),
+      Command.expectNone(),
+      model(current => {
+        expect(current.transaction._tag).toBe('Idle')
+        expect(current.createForm.maybeError._tag).toBe('Some')
+      }),
+    )
+  })
+
+  test('creation submits a validated campaign intent', () => {
+    const validModel = modifyFields(testData.connectedModel, {
+      createForm: form =>
+        modifyFields(form, {
+          title: () => 'Tool library',
+          goalEth: () => '10',
+          deadline: () => futureDeadline,
+          challengeWindowDays: () => '5',
+          milestoneAmountsEth: () => '4, 3, 3',
+        }),
+    })
+    story(
+      update,
+      given(validModel),
+      message(Message.SubmittedCreateCampaign()),
+      Command.expectHas(SubmitTransaction),
+      model(current => {
+        expect(current.transaction._tag).toBe('Signing')
+      }),
+      Command.resolve(
+        SubmitTransaction,
+        Message.FailedSubmitTransaction({
+          intent: TransactionIntent.CreateCampaign({
+            title: 'Tool library',
+            goal: 10_000_000_000_000_000_000n,
+            deadline: BigInt(Math.floor(Date.parse(futureDeadline) / 1000)),
+            challengeWindow: 432_000n,
+            milestoneAmounts: [
+              4_000_000_000_000_000_000n,
+              3_000_000_000_000_000_000n,
+              3_000_000_000_000_000_000n,
+            ],
           }),
           error: rejection,
         }),

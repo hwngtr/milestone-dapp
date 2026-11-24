@@ -63,7 +63,7 @@ In scope:
 - `Campaign`: funding, contribution accounting, milestone delivery, challenge window, optimistic
   release, objection quorum, proportional refunds, pull payments.
 - Solidity 0.8.x, Foundry tests (unit, fuzz, invariant), gas snapshot.
-- React + Vite frontend with wagmi/viem, an Effect-TS transaction state machine.
+- Foldkit + Vite frontend with Effect and viem, including a typed transaction state machine.
 - Cloudflare Workers: one edge gateway (`/rpc` allowlist proxy, `/api` domain reads, Alchemy
   webhook ingest + cron reconciler), R2 for files, Turnstile on create.
 - Deployment: Anvil locally, Ethereum Sepolia (baseline), zkSync Sepolia (primary).

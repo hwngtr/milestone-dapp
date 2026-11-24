@@ -12,4 +12,11 @@ broadcast/
 __pycache__/
 *.pyc
 slides/
+apps/web/node_modules/
+apps/web/dist/
+.env
+.env.local
+apps/web/.env
+apps/web/.env.local
+.audit/
 scripts/

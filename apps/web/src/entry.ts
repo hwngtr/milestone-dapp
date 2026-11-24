@@ -1,7 +1,6 @@
 import { Effect } from 'effect'
 import { Runtime } from 'foldkit'
 
-import { chainServiceLayer } from './adapters/viem'
 import { loadConfig } from './config'
 import { Message, Model, init, update, view } from './main'
 import { subscriptions } from './subscriptions'
@@ -9,7 +8,8 @@ import { subscriptions } from './subscriptions'
 const root = document.getElementById('root')
 
 Effect.runPromise(loadConfig)
-  .then(config => {
+  .then(async config => {
+    const { chainServiceLayer } = await import('./adapters/viem')
     const application = Runtime.makeApplication({
       Model,
       init: () => init(config),

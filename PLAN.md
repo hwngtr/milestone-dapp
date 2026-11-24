@@ -45,8 +45,8 @@ The sentence to defend: **"Nobody, including me, can move the money."**
 | Week | Work | Verifiable output | Status |
 |---|---|---|---|
 | 3 | Contracts + Foundry tests + `make demo` | factory + EIP-1167 clones, full `Campaign` state machine, 38 unit tests + invariant suite green, Anvil lifecycle verified with `cast` | **done** (2026-11-11) |
-| 4 | Exhaustive milestone suite + hardening | multi-milestone flows, deliver/objection edge matrix, reentrancy attack test that fails on a deliberately broken implementation, Sepolia deployment. Gas optimization pass done: `docs/gas-optimization-report.md` | next |
-| 5–6 | Frontend + Effect-TS tx machine + Cloudflare Workers | End-to-end contribute on Anvil | planned |
+| 4 | Exhaustive milestone suite + hardening | multi-milestone flows, deliver/objection edge matrix, reentrancy attack test, gas optimization report | **done** |
+| 5-6 | Foldkit frontend + Effect transaction machine + viem RPC adapter | Campaign ledger and detail, every contract write, wallet and transaction states, Story and Scene tests | **done**. D1/R2/webhooks/Cloudflare deferred |
 | 7 | Deploy to zkSync Sepolia + Ethereum Sepolia, measure real gas | Cost table replaced by measured numbers | planned |
 | 8 | Report (IEEE, 5 pages), README, demo | Submission | planned |
 
@@ -56,12 +56,13 @@ The sentence to defend: **"Nobody, including me, can move the money."**
 |---|---|
 | Scope creep (S3, DAO governance, a production indexer) | Ingest is rebuildable from genesis and the UI reads direct RPC without it |
 | L2 testnet faucet issues | Develop against Anvil; deploy to Sepolia L1 as the guaranteed fallback |
-| Wallet UX eats frontend time | Buy: wagmi + viem. Build only the tx state machine |
+| Wallet UX eats frontend time | Use Foldkit for state, Effect for commands and errors, and viem for the wallet boundary |
 | Report written at the end from memory | Each phase writes its own section; cost model regenerates tables |
 | Contract bug found late | Invariant tests from day one; no upgrade path, so tests are the only safety net |
 
 ## Definition of done for the code (Week 8)
 
 - `forge test` green, including at least 4 invariants and a reentrancy test.
+- `make web-check` passes typecheck, lint, Story and Scene tests, and the production build.
 - A stranger clones the repo, runs `make demo`, and completes contribute → deliver → release on Anvil without reading source.
 - The report quotes measured gas, not estimates.

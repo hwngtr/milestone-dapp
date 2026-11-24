@@ -1,72 +1,99 @@
 # Milestone, escrow crowdfunding dApp
 
-Current Topics in CS individual project (VGU). Week 1–2 delivered the proposal, the necessity
-analysis, and the architecture; Week 3 delivered the working contracts.
+Current Topics in CS individual project at VGU. Weeks 1-2 delivered the proposal, the necessity
+analysis, and the architecture. Weeks 3-4 delivered the contracts and hardening. Weeks 5-6
+delivered the Foldkit web client.
 
-**Claim:** crowdfunding where donor money is held by a contract and released one milestone at a
-time, with donor-triggered objections and refunds as a right. No privileged key can move the funds.
-
-Start with `SUBMISSION.md` for the list of files to open and the commands to run.
+**Claim:** Crowdfunding holds donor money in a contract and releases it one milestone at a time.
+Donors can object and claim refunds. No privileged key can move the funds.
 
 ## Deliverables
 
 | File | What it is |
 |---|---|
-| `docs/01-proposal.md` | Project proposal: problem, scope, success criteria, risks, schedule |
-| `docs/02-blockchain-necessity-analysis.md` | The graded argument: chain vs database, with numbers and kill criteria |
-| `docs/03-architecture.md` | Components, contracts, flows, trust boundary, deployment |
-| `docs/04-security-preview.md` | 12 threats with mitigations and tests, 8 invariants |
-| `contracts/Campaign.sol` | The state machine: funding, milestones, challenge window, veto⇒cancel, pull payouts |
-| `contracts/CampaignFactory.sol` | EIP-1167 clone factory; holds no funds, has no power over a campaign |
-| `tests/` | 38 unit tests + fuzz invariant suite (ghost ledger), all green |
-| `docs/gas-optimization-report.md` | Measured before and after gas snapshot for the Week 3-4 optimization pass |
-| `deploy/demo.sh` | `make demo`: the full lifecycle on a fresh Anvil node, one command |
-| `PLAN.md` | Week-by-week plan and status |
+| `docs/01-proposal.md` | Project proposal, scope, success criteria, risks, and schedule |
+| `docs/02-blockchain-necessity-analysis.md` | Chain versus database argument with cost numbers |
+| `docs/03-architecture.md` | Components, contract design, trust boundary, and implementation status |
+| `docs/04-security-preview.md` | Threat model, mitigations, and invariants |
+| `contracts/Campaign.sol` | Funding, milestones, challenge windows, veto, refunds, and pull payouts |
+| `contracts/CampaignFactory.sol` | EIP-1167 clone factory with no authority over campaign funds |
+| `apps/web/` | Foldkit, Effect, and viem browser client |
+| `tests/` | 47 Foundry unit and invariant tests |
+| `docs/gas-optimization-report.md` | Measured gas before and after the Week 3-4 optimization pass |
+| `deploy/demo.sh` | Full contract lifecycle on a fresh Anvil node |
+| `PLAN.md` | Week-by-week status |
 
-Week 1-2 submission package: `Submission-v2.pdf`. Week 3-4 presentation: `milestone-week3-4-code-demo.pptx`.
+Week 1-2 submission package: `Submission-v2.pdf`. Week 3-4 presentation:
+`milestone-week3-4-code-demo.pptx`.
 
-Supporting material:
-
-| Path | Purpose |
-|---|---|
-| `docs/cost-model-output.md` | Cost figures used in the report |
-| `docs/decision-matrix-output.md` | Weighted comparison and sensitivity test |
-| `data/cost-model.csv` | Raw cost-model data |
-| `diagrams/*.dot` | Graphviz sources; `*.png` and `*.svg` are rendered from them |
-| `contracts/interfaces/` | The pinned public API, implemented by the Week 3 contracts |
-
-## Build and demo (Week 3)
+## Run the contracts
 
 ```bash
-export PATH="$PATH:$HOME/.foundry/bin"   # once, or add to your shell profile
-make test          # forge test: 38 unit tests + invariant suite, all green
-make demo          # one command: fresh Anvil node -> create -> contribute -> deliver -> release
-make snapshot      # gas snapshot -> .gas-snapshot
-make anvil         # local node on 127.0.0.1:8545 (separate terminal)
-make deploy-local  # deploy the factory to Anvil with anvil's default account
+export PATH="$PATH:$HOME/.foundry/bin"
+make test
+make demo
+make snapshot
+make anvil
+make deploy-local
 ```
 
-The Foundry project root is this directory. Contracts live in `contracts/`, tests in `tests/`, and
-deployment scripts in `deploy/`.
+`make demo` starts a fresh Anvil node and runs create, contribute, deliver, and release.
+`make deploy-local` prints the factory address for the web client.
 
-The cost figures and diagram images are committed as generated files. The generators stay on the
-author's machine and are not part of this submission. Graphviz sources remain in `diagrams/`.
+## Run the web client
+
+The client uses Foldkit 0.171.0, Effect 4.1.5, and viem 2.58.6. One root Model owns wallet state,
+campaign reads, forms, and transaction feedback. `ChainService` is the only provider port.
+`src/adapters/viem.ts` is the only module that imports viem.
+
+```bash
+make web-install
+cp apps/web/.env.example apps/web/.env
+make deploy-local
+make web-dev
+```
+
+Set `VITE_FACTORY_ADDRESS` and `VITE_DEPLOYMENT_BLOCK` to the values printed by the deployment.
+The local defaults use Anvil at `http://127.0.0.1:8545` on chain `31337`.
+
+For Sepolia, set `VITE_RPC_URL` to an Alchemy endpoint, `VITE_CHAIN_ID=11155111`, and the deployed
+factory address and block. A browser-visible Alchemy key is not secret. Restrict it to the app
+domain and set a spending limit.
+
+Available web targets:
+
+```bash
+make web-test
+make web-typecheck
+make web-lint
+make web-build
+make web-check
+```
+
+The client lists campaigns and opens campaign detail. It connects MetaMask and switches networks.
+It supports campaign creation, contributions, finalization, milestone delivery, objections, release,
+refunds, and creator withdrawal. It shows Signing, Pending, Confirmed, Reverted, WalletRejected, and
+Failed states. Deadline status uses the latest chain block timestamp.
+
+## Deferred service plane
+
+The project defers D1, R2, Alchemy webhooks, a Cloudflare Worker, Turnstile, and a production
+indexer. The Weeks 5-6 client reads Anvil or Alchemy RPC directly. The contract remains the source
+of truth.
+See `docs/03-architecture.md` for the preserved projection design and its tradeoffs.
 
 ## The three numbers to remember
 
 | Number | Meaning |
 |---|---|
-| **69%** | Share of gas the naive per-donor voting design wasted on confirming visible work |
-| **$79.80 vs $75.00** | On L1 the chain is *not* cheaper than card fees, for one $2,000 campaign |
+| **69%** | Gas share wasted by the naive per-donor voting design |
+| **$79.80 vs $75.00** | L1 chain cost versus card fees for one $2,000 campaign |
 | **0.02%** | Share of funds raised that the same campaign costs on an L2 |
 
-## What is deliberately not here
+## Deliberate exclusions
 
-The gas optimization pass is complete. The full lifecycle test dropped from 676,426 to 630,020 gas, a 6.86% saving. See `docs/gas-optimization-report.md`.
-
-Week 4 remains: exhaustive milestone edge matrix, a reentrancy attack test that fails on a
-deliberately broken implementation, and Sepolia deployment. Weeks 5–7: frontend, edge gateway,
-zkSync Sepolia, measured gas.
+The gas optimization pass reduced the full lifecycle test from 676,426 to 630,020 gas, a 6.86%
+saving. See `docs/gas-optimization-report.md`.
 
 Out of scope for the whole project: fiat on-ramp, on-chain arbitration, ERC-20 contributions,
-upgradeable contracts, privacy, production indexer.
+upgradeable contracts, privacy, and a production indexer.

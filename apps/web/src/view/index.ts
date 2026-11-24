@@ -8,27 +8,26 @@ import {
   isWriteLocked,
   shortAddress,
   walletAccount,
-} from './domain'
-import { Message } from './message'
+  walletCanWrite,
+} from '../domain'
+import { Message } from '../message'
 import {
   type CampaignDetail,
   CampaignDetailState,
   CampaignListState,
   CampaignStatus,
   type CampaignSummary,
-  type FormError,
   Milestone,
   MilestoneStatus,
   type Model,
-  TransactionIntent,
-  TransactionState,
   WalletState,
-} from './model'
+} from '../model'
+import { actionButton, errorText } from './shared'
+import { wrongNetworkBanner } from './shell'
 
 type CampaignStatusValue = typeof CampaignStatus.Type
 type MilestoneStatusValue = typeof MilestoneStatus.Type
 type MilestoneValue = typeof Milestone.Type
-type TransactionIntentValue = typeof TransactionIntent.Type
 
 const campaignStatusCopy = (
   status: CampaignStatusValue,
@@ -52,139 +51,6 @@ const milestoneStatusCopy = (
     }),
     Vetoed: () => ({ label: 'Vetoed', className: 'status-vetoed' }),
     Released: () => ({ label: 'Released', className: 'status-released' }),
-  })
-
-const transactionIntentCopy = (intent: TransactionIntentValue): string =>
-  TransactionIntent.match(intent, {
-    CreateCampaign: () => 'Create campaign',
-    Contribute: () => 'Contribute',
-    Deliver: () => 'Deliver milestone',
-    Object: () => 'Object to milestone',
-    Release: () => 'Release milestone',
-    Finalize: () => 'Finalize outcome',
-    ClaimRefund: () => 'Claim refund',
-    Withdraw: () => 'Withdraw creator credit',
-  })
-
-const shortHash = (hash: `0x${string}`): string =>
-  `${hash.slice(0, 10)}…${hash.slice(-8)}`
-
-const errorText = (
-  maybeError: Option.Option<FormError>,
-  field: FormError['field'],
-): string =>
-  Option.match(maybeError, {
-    onNone: () => '',
-    onSome: error => (error.field === field ? error.message : ''),
-  })
-
-const actionButton = (
-  label: string,
-  message: Message,
-  disabled: boolean,
-  h: HtmlBuilder<Message>,
-  variant = '',
-): Html =>
-  h.button(
-    [
-      h.Class(`action-button ${variant}`.trim()),
-      h.Type('button'),
-      h.Disabled(disabled),
-      h.OnClick(message),
-    ],
-    [label],
-  )
-
-const walletPanel = (model: Model, h: HtmlBuilder<Message>): Html => {
-  const locked = isWriteLocked(model.transaction)
-  return h.div(
-    [h.Class('wallet-panel')],
-    [
-      h.span(
-        [h.Class('network-badge')],
-        [`${model.networkName} / ${model.expectedChainId}`],
-      ),
-      WalletState.match(model.wallet, {
-        Disconnected: () =>
-          actionButton(
-            'Connect wallet',
-            Message.ClickedConnectWallet(),
-            locked,
-            h,
-            'button-light',
-          ),
-        Connecting: () =>
-          h.p(
-            [h.Class('wallet-state'), h.Role('status')],
-            ['Connecting wallet…'],
-          ),
-        Connected: ({ account }) =>
-          h.div(
-            [h.Class('wallet-identity')],
-            [
-              h.span([h.Class('wallet-state')], ['Connected']),
-              h.code([], [shortAddress(account)]),
-            ],
-          ),
-        WrongNetwork: ({ account, chainId }) =>
-          h.div(
-            [h.Class('wallet-identity wallet-wrong')],
-            [
-              h.span([], [`Wrong network ${chainId}`]),
-              h.code([], [shortAddress(account)]),
-              actionButton(
-                'Switch network',
-                Message.ClickedSwitchNetwork(),
-                locked,
-                h,
-                'button-orange',
-              ),
-            ],
-          ),
-        Failed: ({ error }) =>
-          h.div(
-            [h.Class('wallet-identity wallet-failed'), h.Role('alert')],
-            [
-              h.span([], [error.message]),
-              actionButton(
-                'Retry wallet connection',
-                Message.ClickedConnectWallet(),
-                locked,
-                h,
-                'button-light',
-              ),
-            ],
-          ),
-      }),
-    ],
-  )
-}
-
-const wrongNetworkBanner = (model: Model, h: HtmlBuilder<Message>): Html =>
-  WalletState.match(model.wallet, {
-    Disconnected: () => h.empty,
-    Connecting: () => h.empty,
-    Connected: () => h.empty,
-    WrongNetwork: () =>
-      h.div(
-        [h.Class('network-warning'), h.Role('alert')],
-        [
-          h.p(
-            [],
-            [
-              `This app reads ${model.networkName}. Switch MetaMask to chain ${model.expectedChainId} to submit a transaction.`,
-            ],
-          ),
-          actionButton(
-            'Switch to configured network',
-            Message.ClickedSwitchNetwork(),
-            isWriteLocked(model.transaction),
-            h,
-            'button-orange',
-          ),
-        ],
-      ),
-    Failed: () => h.empty,
   })
 
 const campaignRow = (
@@ -686,7 +552,8 @@ const milestoneCard = (
   h: HtmlBuilder<Message>,
 ): Html => {
   const status = milestoneStatusCopy(milestone.status)
-  const locked = isWriteLocked(model.transaction)
+  const locked =
+    isWriteLocked(model.transaction) || !walletCanWrite(model.wallet)
   const maybeAccount = walletAccount(model)
   const isCreator = Option.match(maybeAccount, {
     onNone: () => false,
@@ -906,7 +773,8 @@ const campaignActions = (
   h: HtmlBuilder<Message>,
 ): Html => {
   const status = effectiveCampaignStatus(detail)
-  const locked = isWriteLocked(model.transaction)
+  const locked =
+    isWriteLocked(model.transaction) || !walletCanWrite(model.wallet)
   const maybeAccount = walletAccount(model)
   const isCreator = Option.match(maybeAccount, {
     onNone: () => false,
@@ -1066,124 +934,9 @@ const detailLayout = (model: Model, h: HtmlBuilder<Message>): Html =>
       ),
   })
 
-/** Renders the masthead, network identity, and wallet controls. */
-export const mastheadView = (model: Model, h: HtmlBuilder<Message>): Html =>
-  h.header(
-    [h.Class('masthead')],
-    [
-      h.div(
-        [h.Class('brand-lockup')],
-        [
-          h.p([h.Class('eyebrow')], ['On-chain escrow / public ledger']),
-          h.p([h.Class('wordmark')], ['MILESTONE']),
-        ],
-      ),
-      walletPanel(model, h),
-    ],
-  )
-
 /** Renders the campaign ledger or the selected campaign detail. */
 export const applicationView = (model: Model, h: HtmlBuilder<Message>): Html =>
   Option.match(model.maybeSelectedAddress, {
     onNone: () => ledgerLayout(model, h),
     onSome: () => detailLayout(model, h),
-  })
-
-/** Renders signing, pending, receipt, rejection, and failure feedback. */
-export const transactionFeedbackView = (
-  model: Model,
-  h: HtmlBuilder<Message>,
-): Html =>
-  TransactionState.match(model.transaction, {
-    Idle: () => h.empty,
-    Signing: ({ intent }) =>
-      h.div(
-        [h.Class('transaction-feedback transaction-signing'), h.Role('status')],
-        [
-          h.strong([], ['Signing']),
-          h.p([], [`${transactionIntentCopy(intent)}. Confirm in MetaMask.`]),
-        ],
-      ),
-    Pending: ({ intent, hash }) =>
-      h.div(
-        [h.Class('transaction-feedback transaction-pending'), h.Role('status')],
-        [
-          h.strong([], ['Pending']),
-          h.p([], [`${transactionIntentCopy(intent)}. Waiting for a receipt.`]),
-          h.code([], [shortHash(hash)]),
-        ],
-      ),
-    Confirmed: ({ intent, hash, blockNumber }) =>
-      h.div(
-        [
-          h.Class('transaction-feedback transaction-confirmed'),
-          h.Role('status'),
-        ],
-        [
-          h.strong([], ['Confirmed']),
-          h.p(
-            [],
-            [`${transactionIntentCopy(intent)} in block ${blockNumber}.`],
-          ),
-          h.code([], [shortHash(hash)]),
-          actionButton(
-            'Dismiss',
-            Message.DismissedTransactionFeedback(),
-            false,
-            h,
-            'button-quiet',
-          ),
-        ],
-      ),
-    Reverted: ({ intent, hash, blockNumber }) =>
-      h.div(
-        [h.Class('transaction-feedback transaction-reverted'), h.Role('alert')],
-        [
-          h.strong([], ['Reverted']),
-          h.p(
-            [],
-            [
-              `${transactionIntentCopy(intent)} reverted in block ${blockNumber}. No state change from this transaction remains.`,
-            ],
-          ),
-          h.code([], [shortHash(hash)]),
-          actionButton(
-            'Dismiss',
-            Message.DismissedTransactionFeedback(),
-            false,
-            h,
-            'button-quiet',
-          ),
-        ],
-      ),
-    WalletRejected: ({ intent, error }) =>
-      h.div(
-        [h.Class('transaction-feedback transaction-rejected'), h.Role('alert')],
-        [
-          h.strong([], ['Wallet rejected']),
-          h.p([], [`${transactionIntentCopy(intent)}. ${error.message}`]),
-          actionButton(
-            'Dismiss',
-            Message.DismissedTransactionFeedback(),
-            false,
-            h,
-            'button-quiet',
-          ),
-        ],
-      ),
-    Failed: ({ intent, error }) =>
-      h.div(
-        [h.Class('transaction-feedback transaction-failed'), h.Role('alert')],
-        [
-          h.strong([], ['Failed']),
-          h.p([], [`${transactionIntentCopy(intent)}. ${error.message}`]),
-          actionButton(
-            'Dismiss',
-            Message.DismissedTransactionFeedback(),
-            false,
-            h,
-            'button-quiet',
-          ),
-        ],
-      ),
   })

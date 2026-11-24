@@ -30,6 +30,7 @@ import {
   CampaignDetailState,
   CampaignListState,
   TransactionIntent,
+  TransactionState,
   WalletState,
 } from './model'
 import { testData } from './test-fixtures'
@@ -40,6 +41,46 @@ const rejection: ActionError = {
   message: 'The wallet rejected the request.',
   retryable: true,
 }
+
+const futureDeadline = new Date(
+  Number((testData.factoryInfo.chainTimestamp + 172_800n) * 1000n),
+)
+  .toISOString()
+  .slice(0, 16)
+
+const openWindowDetail = modifyFields(testData.activeDetail, {
+  milestones: milestones =>
+    milestones.map(milestone =>
+      milestone.id === 1
+        ? modifyFields(milestone, {
+            windowEndsAt: () => testData.factoryInfo.chainTimestamp + 100n,
+          })
+        : milestone,
+    ),
+})
+
+const objectModel = modifyFields(testData.connectedModel, {
+  maybeSelectedAddress: () => Option.some(testData.campaignSummary.address),
+  campaignDetail: () => CampaignDetailState.Ready({ detail: openWindowDetail }),
+})
+
+const withdrawModel = modifyFields(testData.creatorModel, {
+  campaignDetail: () =>
+    CampaignDetailState.Ready({
+      detail: modifyFields(testData.activeDetail, {
+        creatorWithdrawableAmount: () => 1_000_000_000_000_000_000n,
+      }),
+    }),
+})
+
+const finalizeModel = modifyFields(testData.fundingModel, {
+  campaignDetail: () =>
+    CampaignDetailState.Ready({
+      detail: modifyFields(testData.fundingDetail, {
+        chainTimestamp: () => testData.campaignSummary.deadline,
+      }),
+    }),
+})
 
 describe('application view', () => {
   test('renders the ledger shell, wallet action, and creation form', () => {
@@ -205,6 +246,155 @@ describe('application view', () => {
           error: rejection,
         }),
       ),
+    )
+  })
+
+  test('creates a campaign from the rendered form', () => {
+    scene(
+      { update, view },
+      given(testData.connectedModel),
+      type(label('Title'), 'Tool library'),
+      type(label('Goal in ETH'), '10'),
+      type(label('Deadline'), futureDeadline),
+      type(label('Challenge window in days'), '5'),
+      type(label('Milestone amounts in ETH'), '4, 3, 3'),
+      click(role('button', { name: 'Create campaign' })),
+      expect(text('Signing')).toExist(),
+      Command.resolve(
+        SubmitTransaction,
+        Message.FailedSubmitTransaction({
+          intent: TransactionIntent.CreateCampaign({
+            title: 'Tool library',
+            goal: 10_000_000_000_000_000_000n,
+            deadline: BigInt(Math.floor(Date.parse(futureDeadline) / 1000)),
+            challengeWindow: 432_000n,
+            milestoneAmounts: [
+              4_000_000_000_000_000_000n,
+              3_000_000_000_000_000_000n,
+              3_000_000_000_000_000_000n,
+            ],
+          }),
+          error: rejection,
+        }),
+      ),
+      expect(text('Wallet rejected')).toExist(),
+    )
+  })
+
+  test('objects to a milestone while its challenge window is open', () => {
+    scene(
+      { update, view },
+      given(objectModel),
+      expect(role('button', { name: 'Object' })).toExist(),
+      click(role('button', { name: 'Object' })),
+      Command.resolve(
+        SubmitTransaction,
+        Message.FailedSubmitTransaction({
+          intent: TransactionIntent.Object({
+            campaign: testData.campaignSummary.address,
+            milestoneId: 1,
+          }),
+          error: rejection,
+        }),
+      ),
+    )
+  })
+
+  test('withdraws available creator credit', () => {
+    scene(
+      { update, view },
+      given(withdrawModel),
+      expect(role('button', { name: 'Withdraw creator credit' })).toExist(),
+      click(role('button', { name: 'Withdraw creator credit' })),
+      Command.resolve(
+        SubmitTransaction,
+        Message.FailedSubmitTransaction({
+          intent: TransactionIntent.Withdraw({
+            campaign: testData.campaignSummary.address,
+          }),
+          error: rejection,
+        }),
+      ),
+    )
+  })
+
+  test('finalizes a funding outcome after the chain deadline', () => {
+    scene(
+      { update, view },
+      given(finalizeModel),
+      expect(role('button', { name: 'Finalize outcome' })).toExist(),
+      click(role('button', { name: 'Finalize outcome' })),
+      Command.resolve(
+        SubmitTransaction,
+        Message.FailedSubmitTransaction({
+          intent: TransactionIntent.Finalize({
+            campaign: testData.campaignSummary.address,
+          }),
+          error: rejection,
+        }),
+      ),
+    )
+  })
+
+  test('disables writes on the wrong network', () => {
+    scene(
+      { update, view },
+      given(
+        modifyFields(testData.fundingModel, {
+          wallet: () =>
+            WalletState.WrongNetwork({
+              account: testData.donorSnapshot.account,
+              chainId: 1,
+              expectedChainId: testData.config.chainId,
+            }),
+        }),
+      ),
+      expect(text('Wrong network 1')).toExist(),
+      expect(role('button', { name: 'Contribute' })).toBeDisabled(),
+    )
+  })
+
+  test('renders confirmed, reverted, and wallet-rejected feedback', () => {
+    scene(
+      { update, view },
+      given(
+        modifyFields(testData.pendingModel, {
+          transaction: () =>
+            TransactionState.Confirmed({
+              intent: testData.pendingIntent,
+              hash: testData.transactionHash,
+              blockNumber: 42n,
+            }),
+        }),
+      ),
+      expect(text('Confirmed')).toExist(),
+    )
+    scene(
+      { update, view },
+      given(
+        modifyFields(testData.pendingModel, {
+          transaction: () =>
+            TransactionState.Reverted({
+              intent: testData.pendingIntent,
+              hash: testData.transactionHash,
+              blockNumber: 43n,
+            }),
+        }),
+      ),
+      expect(text('Reverted')).toExist(),
+    )
+    scene(
+      { update, view },
+      given(
+        modifyFields(testData.pendingModel, {
+          transaction: () =>
+            TransactionState.WalletRejected({
+              intent: testData.pendingIntent,
+              error: rejection,
+            }),
+        }),
+      ),
+      expect(text('Wallet rejected')).toExist(),
     )
   })
 
