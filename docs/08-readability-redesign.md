@@ -1,5 +1,7 @@
 # Readability Redesign
 
+> Supersedes the Riso-heavy interface in `docs/07-riso-interface.md`. The current design keeps Riso only as a small brand accent.
+
 ## Goal
 
 Rebuild the Milestone interface around comfortable reading and predictable action. Keep the Foldkit and Effect architecture unchanged.
@@ -108,3 +110,13 @@ No continuous background motion. No page-load clip animation. No stagger. No ani
 - Exercise normal and reduced motion.
 - Measure Lighthouse accessibility and best practices.
 - Test all campaign actions still work.
+
+## Final renders
+
+![Readable campaign ledger on desktop](readability/ledger-desktop.jpg)
+
+![Readable campaign detail on desktop](readability/detail-desktop.jpg)
+
+![Readable campaign ledger on mobile](readability/ledger-mobile.png)
+
+![Readable campaign detail on mobile](readability/detail-mobile.png)

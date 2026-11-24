@@ -1,5 +1,7 @@
 # Riso Interface Direction
 
+> Superseded by `docs/08-readability-redesign.md`. The final interface removes texture and print effects from content surfaces.
+
 ## Goal
 
 Add a distinctive print-inspired layer to the Milestone web client without changing domain behavior, chain reads, wallet flows, or transaction states.
