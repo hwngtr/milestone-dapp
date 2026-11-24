@@ -5,7 +5,7 @@
   --ink: #1b1d18;
   --muted: #5f6358;
   --line: #d6d0c0;
-  --orange: #d94f28;
+  --orange: #c84320;
   --moss: #3f5d4a;
   --riso-blue: #245b73;
   --riso-coral: #d94f70;
@@ -574,8 +574,8 @@ textarea:disabled {
 .button-orange {
   border-color: var(--orange);
   background: var(--orange);
-  color: var(--ink);
-  font-size: 1.2rem;
+  color: var(--surface);
+  font-size: 0.95rem;
 }
 
 .button-moss {
