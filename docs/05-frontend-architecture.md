@@ -120,11 +120,12 @@ The adapter also reads the existing `challengeWindow()` and `lockedDeposit()` ge
 ## Verification
 
 - Foundry runs 47 tests across three suites, including four invariant properties.
-- The web suite runs 51 tests: 21 Story, 20 Scene, 4 configuration, and 6 error-mapping tests.
+- The web suite runs 52 tests: 21 Story, 20 Scene, 5 configuration, and 6 error-mapping tests.
 - Story tests cover transaction transitions, stale detail rejection, validation, and per-milestone evidence drafts.
 - Scene tests cover wallet connection, campaign selection, contribution, receipt retry, and transaction feedback.
 - The repository has no viem integration script. `deploy/demo.sh` exercises the contract lifecycle on Anvil with Foundry and `cast`.
-- A manual browser pass against a real Anvil deployment remains a release requirement.
+- A browser pass against a live Anvil deployment completed create, contribute, finalize, deliver, object, cancel, refund, release, and withdraw. It used a local EIP-1193 provider backed by unlocked Anvil accounts. A real MetaMask extension pass remains pending.
+- See `docs/06-weeks-5-6-verification.md` for addresses, transaction hashes, and screenshots.
 - `forge test`, `forge snapshot --check`, web typecheck, lint, tests, and production build must pass.
 
 ## Non-goals for Weeks 5-6

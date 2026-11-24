@@ -15,6 +15,8 @@ Donors can object and claim refunds. No privileged key can move the funds.
 | `docs/02-blockchain-necessity-analysis.md` | Chain versus database argument with cost numbers |
 | `docs/03-architecture.md` | Components, contract design, trust boundary, and implementation status |
 | `docs/04-security-preview.md` | Threat model, mitigations, and invariants |
+| `docs/05-frontend-architecture.md` | Foldkit, Effect, viem, transaction states, and provider boundary |
+| `docs/06-weeks-5-6-verification.md` | Anvil browser lifecycle, transaction hashes, test results, and screenshots |
 | `contracts/Campaign.sol` | Funding, milestones, challenge windows, veto, refunds, and pull payouts |
 | `contracts/CampaignFactory.sol` | EIP-1167 clone factory with no authority over campaign funds |
 | `apps/web/` | Foldkit, Effect, and viem browser client |
@@ -94,7 +96,8 @@ See `docs/03-architecture.md` for the preserved projection design and its tradeo
 ## Deliberate exclusions
 
 The gas optimization pass reduced the full lifecycle test from 676,426 to 630,020 gas, a 6.86%
-saving. See `docs/gas-optimization-report.md`.
+saving. The Weeks 5-6 read views changed bytecode layout, so the current snapshot records 629,979 gas
+for that test. See `docs/gas-optimization-report.md`.
 
 Out of scope for the whole project: fiat on-ramp, on-chain arbitration, ERC-20 contributions,
 upgradeable contracts, privacy, and a production indexer.

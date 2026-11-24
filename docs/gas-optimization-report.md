@@ -47,6 +47,14 @@ forge snapshot --check
 
 The baseline and result snapshots are both in the repo. The comparison script stays on the author's machine and is not part of this submission.
 
-## What remains in Week 4
+## Current snapshot after Weeks 5-6
 
-The reentrancy attack contracts for T1 and T2, the milestone handlers for INV-4 through INV-8, and the Sepolia deployment. The gas optimization pass is complete.
+The additive campaign read views changed the contract bytecode layout. The current
+`.gas-snapshot` records 629,979 gas for `test_CompletionReturnsDepositToCreator`, 41 gas below the
+Week 4 result. `forge snapshot --check` passes at the delivered head. The historical comparison
+above remains unchanged.
+
+## Week 4 status
+
+The gas optimization pass is complete. The current Foundry suite has 47 tests across three suites.
+The assignment schedules public testnet deployment for Week 7.
