@@ -5,7 +5,7 @@
   --ink: #1b1d18;
   --muted: #5f6358;
   --line: #d6d0c0;
-  --orange: #c84320;
+  --orange: #b93a1a;
   --moss: #3f5d4a;
   --riso-blue: #245b73;
   --riso-coral: #d94f70;
@@ -147,7 +147,7 @@ h3 {
 
 .eyebrow {
   color: var(--muted);
-  font-size: 0.7rem;
+  font-size: 0.72rem;
   font-weight: 700;
   line-height: 1.3;
   letter-spacing: 0.12em;
@@ -352,6 +352,7 @@ h3 {
 
 .ledger-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: end;
   justify-content: space-between;
   gap: 1rem;
@@ -431,7 +432,7 @@ h3 {
 
 .row-fact span {
   color: var(--muted);
-  font-size: 0.66rem;
+  font-size: 0.72rem;
   font-weight: 700;
   line-height: 1.4;
   letter-spacing: 0.08em;

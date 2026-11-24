@@ -53,7 +53,7 @@ Use Shape B. Replace the stylesheet and remove decorative nodes that interfere w
 | Ink | `#1b1d18` | Primary text |
 | Muted | `#5f6358` | Secondary text |
 | Line | `#d6d0c0` | Borders and rules |
-| Orange | `#d94f28` | Primary action and brand accent |
+| Orange | `#b93a1a` | Primary action and brand accent |
 | Moss | `#3f5d4a` | Confirmation and release |
 | Blue | `#245b73` | Small Riso plate only |
 | Coral | `#d94f70` | Small Riso plate only |
@@ -65,7 +65,7 @@ Riso appears only in:
 - The masthead wordmark plate offset.
 - A small halftone brand mark.
 - The footer rule.
-- A brief confirmation flash on transaction feedback.
+- A brief confirmation dot on transaction feedback.
 
 ## Layout
 
@@ -83,7 +83,7 @@ Riso appears only in:
 
 - Buttons use solid fills and 1 pixel borders.
 - No hard offset shadows on buttons.
-- Primary button uses orange with dark ink text.
+- Primary button uses orange with near-white text.
 - Secondary button uses surface with ink text.
 - Press feedback uses `scale(0.98)`.
 - Inputs use solid surface, 1 pixel border, and a clear orange focus ring.
