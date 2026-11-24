@@ -53,3 +53,11 @@ No JavaScript animation loop. No per-frame Model updates. No animated layout pro
 - Check reduced motion.
 - Check browser console errors.
 - Check campaign actions and transaction feedback still work.
+
+## Final renders
+
+![Riso campaign ledger on desktop](riso/ledger-desktop.jpg)
+
+![Riso campaign ledger on mobile](riso/ledger-mobile.png)
+
+![Riso campaign detail on mobile](riso/detail-mobile.png)
