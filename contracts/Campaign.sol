@@ -43,7 +43,7 @@ contract Campaign is ICampaign {
     uint96 public lockedDeposit;      // creation deposit: returned on Completed, locked forever on Failed/Canceled
 
     mapping(address donor => uint256 amount) public contributionOf;
-    mapping(uint8 milestoneId => mapping(address donor => bool)) private hasObjected;
+    mapping(uint8 milestoneId => mapping(address donor => bool)) private objections;
 
     modifier onlyCreator() {
         if (msg.sender != creator) revert NotCreator();
@@ -128,8 +128,8 @@ contract Campaign is ICampaign {
         if (block.timestamp >= uint64(m.deliveredAt) + challengeWindow) revert ChallengeWindowClosed();
         uint256 weight = contributionOf[msg.sender];
         if (weight == 0) revert NotDonor();
-        if (hasObjected[milestoneId][msg.sender]) revert MilestoneAlreadyObjected(milestoneId);
-        hasObjected[milestoneId][msg.sender] = true;
+        if (objections[milestoneId][msg.sender]) revert MilestoneAlreadyObjected(milestoneId);
+        objections[milestoneId][msg.sender] = true;
         m.objectionWeight += uint96(weight);
         emit MilestoneObjected(milestoneId, msg.sender, weight);
         if (m.objectionWeight > totalRaised / 2) {
@@ -230,5 +230,42 @@ contract Campaign is ICampaign {
     function milestoneStatus(uint8 milestoneId) external view returns (ICampaign.MilestoneStatus) {
         if (milestoneId >= milestones.length) revert UnknownMilestone(milestoneId);
         return milestones[milestoneId].mStatus;
+    }
+
+    /// @notice Returns the complete read-only view of one milestone.
+    /// @param milestoneId Index into the milestone array.
+    function milestoneView(uint8 milestoneId)
+        external
+        view
+        returns (
+            uint96 amount,
+            uint40 deliveredAt,
+            uint64 windowEndsAt,
+            uint96 objectionWeight,
+            uint256 quorum,
+            ICampaign.MilestoneStatus result
+        )
+    {
+        if (milestoneId >= milestones.length) revert UnknownMilestone(milestoneId);
+        Milestone storage m = milestones[milestoneId];
+        amount = m.amount;
+        deliveredAt = m.deliveredAt;
+        windowEndsAt = m.deliveredAt == 0 ? 0 : uint64(m.deliveredAt) + challengeWindow;
+        objectionWeight = m.objectionWeight;
+        quorum = totalRaised / 2 + 1;
+        result = m.mStatus;
+    }
+
+    /// @notice Reports whether a donor objected to one milestone.
+    /// @param milestoneId Index into the milestone array.
+    /// @param donor Donor address to query.
+    function hasObjected(uint8 milestoneId, address donor) external view returns (bool) {
+        if (milestoneId >= milestones.length) revert UnknownMilestone(milestoneId);
+        return objections[milestoneId][donor];
+    }
+
+    /// @notice Returns creator credit that has not yet been withdrawn.
+    function creatorWithdrawableAmount() external view returns (uint256) {
+        return creatorCredit - creatorWithdrawn;
     }
 }

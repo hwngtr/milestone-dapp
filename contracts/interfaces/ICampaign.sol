@@ -99,9 +99,39 @@ interface ICampaign {
     function status() external view returns (Status);
     function goal() external view returns (uint96);
     function deadline() external view returns (uint64);
+    function challengeWindow() external view returns (uint32);
+    function lockedDeposit() external view returns (uint96);
     function totalRaised() external view returns (uint256);
     function creator() external view returns (address);
     function contributionOf(address donor) external view returns (uint256);
     function milestoneCount() external view returns (uint8);
     function milestoneStatus(uint8 milestoneId) external view returns (MilestoneStatus);
+
+    /// @notice Returns the complete on-chain view of one milestone.
+    /// @param milestoneId Index into the milestone array.
+    /// @return amount Milestone amount in wei.
+    /// @return deliveredAt Delivery timestamp, or zero before delivery.
+    /// @return windowEndsAt Challenge-window end timestamp, or zero before delivery.
+    /// @return objectionWeight Contribution weight that objected to this milestone.
+    /// @return quorum Objection weight required to veto this campaign.
+    /// @return milestoneStatus Current milestone status.
+    function milestoneView(uint8 milestoneId)
+        external
+        view
+        returns (
+            uint96 amount,
+            uint40 deliveredAt,
+            uint64 windowEndsAt,
+            uint96 objectionWeight,
+            uint256 quorum,
+            MilestoneStatus milestoneStatus
+        );
+
+    /// @notice Reports whether a donor objected to one delivered milestone.
+    /// @param milestoneId Index into the milestone array.
+    /// @param donor Donor address to query.
+    function hasObjected(uint8 milestoneId, address donor) external view returns (bool);
+
+    /// @notice Returns creator credit that has not yet been withdrawn.
+    function creatorWithdrawableAmount() external view returns (uint256);
 }
