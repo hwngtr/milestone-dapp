@@ -199,7 +199,7 @@ h3 {
 }
 
 .print-reveal {
-  animation: print-reveal var(--motion-reveal) var(--ease-entrance) both;
+  animation: print-reveal var(--motion-reveal) var(--ease-entrance) backwards;
 }
 
 .reveal-1 {
@@ -1099,7 +1099,7 @@ textarea[aria-invalid='true'] {
   right: 0;
   bottom: 0;
   width: 3.5rem;
-  background-image: var(--proof-tile);
+  background-image: var(--proof-tile, var(--texture-paper));
   background-size: 128px 128px;
   content: '';
   clip-path: polygon(100% 0, 100% 100%, 35% 100%);
