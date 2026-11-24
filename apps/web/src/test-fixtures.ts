@@ -26,6 +26,12 @@ const decodeAddress = Schema.decodeUnknownSync(Address)
 const decodeEvidenceHash = Schema.decodeUnknownSync(EvidenceHash)
 const decodeTransactionHash = Schema.decodeUnknownSync(TransactionHash)
 
+const evidenceHash = decodeEvidenceHash(`0x${'ab'.repeat(32)}`)
+const secondEvidenceHash = decodeEvidenceHash(`0x${'ef'.repeat(32)}`)
+const otherCampaignAddress = decodeAddress(
+  '0x5555555555555555555555555555555555555555',
+)
+
 const testConfig: AppConfig = {
   rpcUrl: 'http://127.0.0.1:8545',
   chainId: 31337,
@@ -124,9 +130,7 @@ const activeDetail = CampaignDetail.make({
       windowEndsAt: factoryInfo.chainTimestamp - 68_000n,
       objectionWeight: 1_000_000_000_000_000_000n,
       quorum: 5_000_000_000_000_000_001n,
-      maybeEvidenceHash: Option.some(
-        decodeEvidenceHash(`0x${'ab'.repeat(32)}`),
-      ),
+      maybeEvidenceHash: Option.some(evidenceHash),
       donorObjected: false,
     }),
     Milestone.make({
@@ -155,8 +159,36 @@ const failedDetail = CampaignDetail.make({
   milestones: fundingDetail.milestones,
 })
 
+const canceledDetail = modifyFields(activeDetail, {
+  storedStatus: () => CampaignStatus.Canceled(),
+  milestones: milestones =>
+    milestones.map(milestone => {
+      if (milestone.id === 1) {
+        return modifyFields(milestone, {
+          windowEndsAt: () => factoryInfo.chainTimestamp + 100n,
+        })
+      }
+      if (milestone.id === 2) {
+        return modifyFields(milestone, {
+          status: () => MilestoneStatus.ChallengeWindow(),
+          deliveredAt: () => factoryInfo.chainTimestamp - 500_000n,
+          windowEndsAt: () => factoryInfo.chainTimestamp - 68_000n,
+          objectionWeight: () => 1_000_000_000_000_000_000n,
+          quorum: () => 5_000_000_000_000_000_001n,
+          maybeEvidenceHash: () => Option.some(secondEvidenceHash),
+        })
+      }
+      return milestone
+    }),
+})
+
 const donorSnapshot = WalletSnapshot.make({
   account: decodeAddress('0x3333333333333333333333333333333333333333'),
+  chainId: testConfig.chainId,
+})
+
+const creatorSnapshot = WalletSnapshot.make({
+  account: campaignSummary.creator,
   chainId: testConfig.chainId,
 })
 
@@ -173,11 +205,7 @@ const fundingModel: Model = modifyFields(connectedModel, {
 })
 
 const creatorModel: Model = modifyFields(connectedModel, {
-  wallet: () =>
-    WalletState.Connected({
-      account: campaignSummary.creator,
-      chainId: testConfig.chainId,
-    }),
+  wallet: () => WalletState.Connected(creatorSnapshot),
   maybeSelectedAddress: () => Option.some(campaignSummary.address),
   campaignDetail: () => CampaignDetailState.Ready({ detail: activeDetail }),
 })
@@ -185,6 +213,11 @@ const creatorModel: Model = modifyFields(connectedModel, {
 const failedModel: Model = modifyFields(connectedModel, {
   maybeSelectedAddress: () => Option.some(campaignSummary.address),
   campaignDetail: () => CampaignDetailState.Ready({ detail: failedDetail }),
+})
+
+const canceledModel: Model = modifyFields(connectedModel, {
+  maybeSelectedAddress: () => Option.some(campaignSummary.address),
+  campaignDetail: () => CampaignDetailState.Ready({ detail: canceledDetail }),
 })
 
 const pendingIntent = TransactionIntent.Contribute({
@@ -208,8 +241,12 @@ export const testData = {
   fundingDetail,
   activeDetail,
   failedDetail,
+  canceledDetail,
   donorSnapshot,
-  evidenceHash: decodeEvidenceHash(`0x${'ab'.repeat(32)}`),
+  creatorSnapshot,
+  otherCampaignAddress,
+  evidenceHash,
+  secondEvidenceHash,
   transactionHash: decodeTransactionHash(`0x${'cd'.repeat(32)}`),
   pendingIntent,
   initialModel,
@@ -217,5 +254,6 @@ export const testData = {
   fundingModel,
   creatorModel,
   failedModel,
+  canceledModel,
   pendingModel,
 }

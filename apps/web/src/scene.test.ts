@@ -7,6 +7,7 @@ import {
   first,
   given,
   label,
+  nth,
   role,
   scene,
   selector,
@@ -39,6 +40,13 @@ const rejection: ActionError = {
   operation: 'submit transaction',
   code: 'USER_REJECTED',
   message: 'The wallet rejected the request.',
+  retryable: true,
+}
+
+const receiptFailure: ActionError = {
+  operation: 'wait for transaction receipt',
+  code: 'RECEIPT_PENDING',
+  message: 'The receipt is not available yet.',
   retryable: true,
 }
 
@@ -146,6 +154,7 @@ describe('application view', () => {
         LoadCampaignDetail,
         Message.CompletedLoadCampaignDetail({
           address: testData.campaignSummary.address,
+          requestId: 1,
           detail: testData.fundingDetail,
         }),
       ),
@@ -155,7 +164,7 @@ describe('application view', () => {
     )
   })
 
-  test('submits a contribution and shows pending then failed feedback', () => {
+  test('submits a contribution and recovers from an unknown receipt', () => {
     scene(
       { update, view },
       given(testData.fundingModel),
@@ -174,10 +183,34 @@ describe('application view', () => {
         WaitForReceipt,
         Message.FailedWaitForReceipt({
           intent: testData.pendingIntent,
-          error: rejection,
+          hash: testData.transactionHash,
+          error: receiptFailure,
         }),
       ),
-      expect(text('Failed')).toExist(),
+      expect(text('Receipt unknown')).toExist(),
+      expect(text(testData.transactionHash)).toExist(),
+      expect(role('button', { name: 'Retry receipt' })).toExist(),
+      expect(role('button', { name: 'Contribute' })).toBeDisabled(),
+      click(role('button', { name: 'Retry receipt' })),
+      Command.expectExact(
+        WaitForReceipt({
+          intent: testData.pendingIntent,
+          hash: testData.transactionHash,
+        }),
+      ),
+      expect(text('Pending')).toExist(),
+      Command.resolve(
+        WaitForReceipt({
+          intent: testData.pendingIntent,
+          hash: testData.transactionHash,
+        }),
+        Message.FailedWaitForReceipt({
+          intent: testData.pendingIntent,
+          hash: testData.transactionHash,
+          error: receiptFailure,
+        }),
+      ),
+      expect(text('Receipt unknown')).toExist(),
     )
   })
 
@@ -204,6 +237,38 @@ describe('application view', () => {
             campaign: testData.campaignSummary.address,
             milestoneId: 0,
             evidenceHash: testData.evidenceHash,
+          }),
+          error: rejection,
+        }),
+      ),
+      expect(text('Wallet rejected')).toExist(),
+    )
+  })
+
+  test('keeps evidence values and errors scoped to each milestone', () => {
+    scene(
+      { update, view },
+      given(testData.creatorModel),
+      type(label('Evidence hash for milestone 1'), 'not-a-hash'),
+      type(label('Evidence hash for milestone 3'), testData.secondEvidenceHash),
+      expect(label('Evidence hash for milestone 1')).toHaveValue('not-a-hash'),
+      expect(label('Evidence hash for milestone 3')).toHaveValue(
+        testData.secondEvidenceHash,
+      ),
+      click(first(all.role('button', { name: 'Deliver with evidence hash' }))),
+      expect(text('Enter a 0x-prefixed 32-byte evidence hash.')).toExist(),
+      expect(label('Evidence hash for milestone 3')).toHaveValue(
+        testData.secondEvidenceHash,
+      ),
+      click(nth(all.role('button', { name: 'Deliver with evidence hash' }), 1)),
+      expect(text('Signing')).toExist(),
+      Command.resolve(
+        SubmitTransaction,
+        Message.FailedSubmitTransaction({
+          intent: TransactionIntent.Deliver({
+            campaign: testData.campaignSummary.address,
+            milestoneId: 2,
+            evidenceHash: testData.secondEvidenceHash,
           }),
           error: rejection,
         }),
@@ -297,6 +362,16 @@ describe('application view', () => {
           error: rejection,
         }),
       ),
+    )
+  })
+
+  test('hides object and release for a canceled campaign in a challenge window', () => {
+    scene(
+      { update, view },
+      given(testData.canceledModel),
+      expect(text('Canceled')).toExist(),
+      expect(role('button', { name: 'Object' })).not.toExist(),
+      expect(role('button', { name: 'Release' })).not.toExist(),
     )
   })
 

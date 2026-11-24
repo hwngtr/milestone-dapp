@@ -28,6 +28,9 @@ export const ActionError = Schema.Struct({
     'WRONG_NETWORK',
     'NETWORK_SWITCH_FAILED',
     'RPC_UNAVAILABLE',
+    'INSUFFICIENT_FUNDS',
+    'GAS_ESTIMATION_FAILED',
+    'WALLET_REQUEST_FAILED',
     'CONTRACT_REJECTED',
     'INVALID_RESPONSE',
     'RECEIPT_PENDING',
@@ -150,6 +153,15 @@ export const FormError = Schema.Struct({
 /** Caller-correctable form validation failure. */
 export type FormError = typeof FormError.Type
 
+/** Editable evidence value and validation error for one milestone. */
+export const EvidenceDraft = Schema.Struct({
+  milestoneId: Schema.Number,
+  value: Schema.String,
+  maybeError: Schema.Option(FormError),
+})
+/** Root-owned evidence draft keyed by milestone ID. */
+export type EvidenceDraft = typeof EvidenceDraft.Type
+
 /** Editable campaign creation form. */
 export const CreateForm = Schema.Struct({
   title: Schema.String,
@@ -207,6 +219,11 @@ export const TransactionState = defineTaggedUnion({
   Idle: {},
   Signing: { intent: TransactionIntent },
   Pending: { intent: TransactionIntent, hash: TransactionHash },
+  ReceiptUnknown: {
+    intent: TransactionIntent,
+    hash: TransactionHash,
+    error: ActionError,
+  },
   Confirmed: {
     intent: TransactionIntent,
     hash: TransactionHash,
@@ -259,12 +276,12 @@ export const Model = Schema.Struct({
   wallet: WalletState,
   campaigns: CampaignListState,
   maybeSelectedAddress: Schema.Option(Address),
+  detailRequestId: Schema.Number,
   campaignDetail: CampaignDetailState,
   createForm: CreateForm,
   contributionInput: Schema.String,
   maybeContributionError: Schema.Option(FormError),
-  evidenceInput: Schema.String,
-  maybeEvidenceError: Schema.Option(FormError),
+  evidenceDrafts: Schema.Array(EvidenceDraft),
   transaction: TransactionState,
   maybeFactoryInfo: Schema.Option(FactoryInfo),
 })

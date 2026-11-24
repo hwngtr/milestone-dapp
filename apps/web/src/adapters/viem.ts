@@ -61,6 +61,10 @@ const ProviderSchema = Schema.declare(
 const ErrorShape = Schema.Struct({
   code: Schema.optional(Schema.Union([Schema.Number, Schema.String])),
   message: Schema.optional(Schema.String),
+  name: Schema.optional(Schema.String),
+  shortMessage: Schema.optional(Schema.String),
+  details: Schema.optional(Schema.String),
+  cause: Schema.optional(Schema.Unknown),
 })
 
 const decodeProvider = Schema.decodeUnknownOption(ProviderSchema)
@@ -71,6 +75,13 @@ const decodeTransactionHash = Schema.decodeUnknownOption(TransactionHash)
 const decodeAccounts = Schema.decodeUnknownOption(Schema.Array(Address))
 const ChainIdHex = Schema.String.check(Schema.isPattern(/^0x[0-9a-fA-F]+$/))
 const decodeChainIdHex = Schema.decodeUnknownOption(ChainIdHex)
+
+type FailureSource = 'rpc' | 'wallet'
+
+type ErrorInspection = {
+  readonly codes: ReadonlyArray<string>
+  readonly text: string
+}
 
 const invalidResponse = (operation: string): ActionError => ({
   operation,
@@ -114,6 +125,27 @@ const rpcUnavailable = (operation: string): ActionError => ({
   retryable: true,
 })
 
+const insufficientFunds = (operation: string): ActionError => ({
+  operation,
+  code: 'INSUFFICIENT_FUNDS',
+  message: `${operation} needs more ETH for the transaction value and gas. Add funds to the connected wallet, then retry.`,
+  retryable: true,
+})
+
+const gasEstimationFailed = (operation: string): ActionError => ({
+  operation,
+  code: 'GAS_ESTIMATION_FAILED',
+  message: `${operation} could not estimate gas. Refresh the campaign and check that the action is still valid, then retry.`,
+  retryable: true,
+})
+
+const walletRequestFailed = (operation: string): ActionError => ({
+  operation,
+  code: 'WALLET_REQUEST_FAILED',
+  message: `${operation} could not complete in MetaMask. Check the wallet and network, then retry.`,
+  retryable: true,
+})
+
 const contractRejected = (operation: string): ActionError => ({
   operation,
   code: 'CONTRACT_REJECTED',
@@ -131,65 +163,93 @@ const networkSwitchFailed = (operation: string): ActionError => ({
 const receiptPending = (operation: string): ActionError => ({
   operation,
   code: 'RECEIPT_PENDING',
-  message: `${operation} has no receipt yet. Check the transaction hash before retrying so you do not send it twice.`,
-  retryable: false,
+  message: `${operation} has no receipt yet. Retry the receipt check with the same transaction hash. Do not send this action again.`,
+  retryable: true,
 })
 
-const errorInfo = (cause: unknown) =>
+const inspectError = (cause: unknown, depth = 0): ErrorInspection =>
   Option.match(decodeErrorShape(cause), {
-    onNone: () =>
-      Option.none<{
-        readonly code: number | string
-        readonly message: string
-      }>(),
-    onSome: info =>
-      Option.some({
-        code: info.code ?? '',
-        message: info.message ?? '',
-      }),
+    onNone: () => ({ codes: [], text: '' }),
+    onSome: info => {
+      const nested: ErrorInspection =
+        depth >= 4
+          ? { codes: [], text: '' }
+          : inspectError(info.cause, depth + 1)
+      const codes = info.code === undefined ? [] : [String(info.code)]
+      const text = [
+        info.name ?? '',
+        info.message ?? '',
+        info.shortMessage ?? '',
+        info.details ?? '',
+        nested.text,
+      ]
+        .filter(value => value !== '')
+        .join(' ')
+      return {
+        codes: EffectArray.appendAll(codes, nested.codes),
+        text,
+      }
+    },
   })
 
-const isUserRejection = (cause: unknown): boolean =>
-  Option.match(errorInfo(cause), {
-    onNone: () => false,
-    onSome: info =>
-      info.code === 4001 ||
-      info.code === '4001' ||
-      /user rejected|user denied|denied transaction/i.test(info.message),
-  })
-
-const isMissingNetwork = (cause: unknown): boolean =>
-  Option.match(errorInfo(cause), {
-    onNone: () => false,
-    onSome: info => info.code === 4902 || info.code === '4902',
-  })
-
-const mapFailure = (operation: string, cause: unknown): ActionError => {
-  if (isUserRejection(cause)) {
-    return userRejected(operation)
-  }
-  const message = Option.match(errorInfo(cause), {
-    onNone: () => '',
-    onSome: info => info.message,
-  })
-  return /revert|execution reverted|contract error/i.test(message)
-    ? contractRejected(operation)
-    : rpcUnavailable(operation)
+const isMissingNetwork = (cause: unknown): boolean => {
+  const { codes } = inspectError(cause)
+  return codes.some(code => code === '4902')
 }
 
-const errorMessage = (cause: unknown): string =>
-  Option.match(errorInfo(cause), {
-    onNone: () => '',
-    onSome: info => info.message,
-  })
+/**
+ * Maps a wallet or RPC failure to a stable public error without exposing provider details.
+ * @param operation Safe name of the failed operation.
+ * @param cause Unknown provider error.
+ * @param source Boundary that returned the error.
+ */
+export const mapActionError = (
+  operation: string,
+  cause: unknown,
+  source: FailureSource = 'rpc',
+): ActionError => {
+  const { codes, text } = inspectError(cause)
+  const normalizedCodes = codes.map(code => code.toLowerCase())
+  const normalizedText = text.toLowerCase()
+  if (
+    normalizedCodes.includes('4001') ||
+    /user rejected|user denied|denied transaction/i.test(normalizedText)
+  ) {
+    return userRejected(operation)
+  }
+  if (
+    normalizedCodes.includes('insufficient_funds') ||
+    /insufficient funds|insufficient balance/i.test(normalizedText)
+  ) {
+    return insufficientFunds(operation)
+  }
+  if (
+    normalizedCodes.some(code => code.includes('estimate_gas')) ||
+    /estimate gas|gas estimation|cannot estimate gas|unpredictable_gas_limit/i.test(
+      normalizedText,
+    )
+  ) {
+    return gasEstimationFailed(operation)
+  }
+  if (
+    normalizedCodes.some(code => code.includes('revert')) ||
+    /revert|execution reverted|contract error/i.test(normalizedText)
+  ) {
+    return contractRejected(operation)
+  }
+  return source === 'wallet'
+    ? walletRequestFailed(operation)
+    : rpcUnavailable(operation)
+}
 
 const rpcEffect = <A>(
   operation: string,
   run: () => Promise<A>,
+  source: FailureSource = 'rpc',
 ): Effect.Effect<A, ActionError> =>
   Effect.tryPromise({
     try: run,
-    catch: cause => mapFailure(operation, cause),
+    catch: cause => mapActionError(operation, cause, source),
   })
 
 const parseChainId = (input: unknown): Option.Option<number> =>
@@ -217,8 +277,10 @@ const snapshotFromProvider = (
   provider: EIP1193Provider,
 ): Effect.Effect<Option.Option<WalletSnapshot>, ActionError> =>
   Effect.gen(function* () {
-    const accounts = yield* rpcEffect('read wallet accounts', () =>
-      provider.request({ method: 'eth_accounts' }),
+    const accounts = yield* rpcEffect(
+      'read wallet accounts',
+      () => provider.request({ method: 'eth_accounts' }),
+      'wallet',
     )
     const maybeAccounts = decodeAccounts(accounts)
     if (
@@ -228,8 +290,10 @@ const snapshotFromProvider = (
       return Option.none()
     }
     const maybeAccount = EffectArray.head(maybeAccounts.value)
-    const chainIdValue = yield* rpcEffect('read wallet chain', () =>
-      provider.request({ method: 'eth_chainId' }),
+    const chainIdValue = yield* rpcEffect(
+      'read wallet chain',
+      () => provider.request({ method: 'eth_chainId' }),
+      'wallet',
     )
     const maybeChainId = parseChainId(chainIdValue)
     if (Option.isNone(maybeAccount) || Option.isNone(maybeChainId)) {
@@ -696,7 +760,7 @@ export const makeChainService = (config: AppConfig): ChainService => {
               functionName: 'withdraw',
             }),
         })
-      const hash = yield* rpcEffect('submit transaction', submitWrite)
+      const hash = yield* rpcEffect('submit transaction', submitWrite, 'wallet')
       return yield* Option.match(decodeTransactionHash(hash), {
         onNone: () => Effect.fail(invalidResponse('submit transaction')),
         onSome: value => Effect.succeed(value),
@@ -712,9 +776,9 @@ export const makeChainService = (config: AppConfig): ChainService => {
           timeout: 300_000,
         }),
       catch: (cause: unknown): ActionError =>
-        /timed out|timeout|not found/i.test(errorMessage(cause))
+        /timed out|timeout|not found/i.test(inspectError(cause).text)
           ? receiptPending('wait for transaction receipt')
-          : mapFailure('wait for transaction receipt', cause),
+          : mapActionError('wait for transaction receipt', cause, 'rpc'),
     }).pipe(
       Effect.flatMap(receipt => {
         const maybeHash = decodeTransactionHash(receipt.transactionHash)
@@ -749,8 +813,10 @@ export const makeChainService = (config: AppConfig): ChainService => {
     ),
     connectWallet: Effect.gen(function* () {
       const provider = yield* requireProvider('connect MetaMask')
-      yield* rpcEffect('connect MetaMask', () =>
-        provider.request({ method: 'eth_requestAccounts' }),
+      yield* rpcEffect(
+        'connect MetaMask',
+        () => provider.request({ method: 'eth_requestAccounts' }),
+        'wallet',
       )
       const maybeSnapshot = yield* snapshotFromProvider(provider)
       return yield* Option.match(maybeSnapshot, {
@@ -761,37 +827,45 @@ export const makeChainService = (config: AppConfig): ChainService => {
     switchNetwork: Effect.gen(function* () {
       const provider = yield* requireProvider('switch MetaMask network')
       const chainIdHex = `0x${config.chainId.toString(16)}`
-      yield* rpcEffect('switch MetaMask network', async () => {
-        try {
-          await provider.request({
-            method: 'wallet_switchEthereumChain',
-            params: [{ chainId: chainIdHex }],
-          })
-        } catch (cause) {
-          if (!isMissingNetwork(cause)) {
-            throw cause
+      yield* rpcEffect(
+        'switch MetaMask network',
+        async () => {
+          try {
+            await provider.request({
+              method: 'wallet_switchEthereumChain',
+              params: [{ chainId: chainIdHex }],
+            })
+          } catch (cause) {
+            if (!isMissingNetwork(cause)) {
+              throw cause
+            }
+            await provider.request({
+              method: 'wallet_addEthereumChain',
+              params: [
+                {
+                  chainId: chainIdHex,
+                  chainName: config.networkName,
+                  nativeCurrency: {
+                    name: 'Ether',
+                    symbol: 'ETH',
+                    decimals: 18,
+                  },
+                  rpcUrls: [config.rpcUrl],
+                },
+              ],
+            })
+            await provider.request({
+              method: 'wallet_switchEthereumChain',
+              params: [{ chainId: chainIdHex }],
+            })
           }
-          await provider.request({
-            method: 'wallet_addEthereumChain',
-            params: [
-              {
-                chainId: chainIdHex,
-                chainName: config.networkName,
-                nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
-                rpcUrls: [config.rpcUrl],
-              },
-            ],
-          })
-          await provider.request({
-            method: 'wallet_switchEthereumChain',
-            params: [{ chainId: chainIdHex }],
-          })
-        }
-      }).pipe(
+        },
+        'wallet',
+      ).pipe(
         Effect.catch(error =>
-          error.code === 'RPC_UNAVAILABLE'
-            ? Effect.fail(networkSwitchFailed('switch MetaMask network'))
-            : Effect.fail(error),
+          error.code === 'USER_REJECTED'
+            ? Effect.fail(error)
+            : Effect.fail(networkSwitchFailed('switch MetaMask network')),
         ),
       )
       const maybeSnapshot = yield* snapshotFromProvider(provider)

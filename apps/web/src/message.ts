@@ -29,8 +29,16 @@ export const Message = defineMessageUnion({
   FailedLoadCampaigns: { error: ActionError },
   SelectedCampaign: { address: Address },
   ClickedCloseCampaign: {},
-  CompletedLoadCampaignDetail: { address: Address, detail: CampaignDetail },
-  FailedLoadCampaignDetail: { address: Address, error: ActionError },
+  CompletedLoadCampaignDetail: {
+    address: Address,
+    requestId: Schema.Number,
+    detail: CampaignDetail,
+  },
+  FailedLoadCampaignDetail: {
+    address: Address,
+    requestId: Schema.Number,
+    error: ActionError,
+  },
   UpdatedCreateTitle: { value: Schema.String },
   UpdatedCreateGoal: { value: Schema.String },
   UpdatedCreateDeadline: { value: Schema.String },
@@ -39,7 +47,7 @@ export const Message = defineMessageUnion({
   SubmittedCreateCampaign: {},
   UpdatedContribution: { value: Schema.String },
   SubmittedContribution: { campaign: Address },
-  UpdatedEvidence: { value: Schema.String },
+  UpdatedEvidence: { milestoneId: Schema.Number, value: Schema.String },
   SubmittedDeliver: { campaign: Address, milestoneId: Schema.Number },
   ClickedObject: { campaign: Address, milestoneId: Schema.Number },
   ClickedRelease: { campaign: Address, milestoneId: Schema.Number },
@@ -57,7 +65,12 @@ export const Message = defineMessageUnion({
     intent: TransactionIntent,
     receipt: TransactionReceipt,
   },
-  FailedWaitForReceipt: { intent: TransactionIntent, error: ActionError },
+  FailedWaitForReceipt: {
+    intent: TransactionIntent,
+    hash: TransactionHash,
+    error: ActionError,
+  },
+  ClickedRetryReceipt: {},
   DismissedTransactionFeedback: {},
 })
 /** Discriminated facts accepted by the root reducer. */

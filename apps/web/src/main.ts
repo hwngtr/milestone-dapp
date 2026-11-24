@@ -16,8 +16,11 @@ import {
 } from './commands'
 import type { AppConfig } from './config'
 import {
+  canObject,
+  canRelease,
   contributionError,
   effectiveCampaignStatus,
+  evidenceDraftFor,
   isWriteLocked,
   parseContributionAmount,
   parseEvidenceHash,
@@ -33,7 +36,9 @@ import {
   CampaignListState,
   CreateCampaignValidation,
   Model as DomainModel,
+  EvidenceDraft,
   FormError,
+  type Milestone,
   TransactionIntent,
   TransactionReceipt,
   TransactionState,
@@ -74,20 +79,45 @@ const selectedDetail = (
     Failed: () => Option.none(),
   })
 
-const refreshCommands = (
+const startCampaignDetailLoad = (
   model: Model,
-): Update.Commands<Message, ChainService> =>
-  Option.match(model.maybeSelectedAddress, {
-    onNone: () => [LoadCampaigns(), LoadFactoryInfo()],
-    onSome: campaign => [
-      LoadCampaigns(),
-      LoadFactoryInfo(),
+  campaign: CampaignAddress,
+): UpdateReturn => {
+  const requestId = model.detailRequestId + 1
+  return {
+    model: modifyFields(model, { detailRequestId: () => requestId }),
+    commands: [
       LoadCampaignDetail({
         campaign,
+        requestId,
         maybeAccount: walletAccount(model),
       }),
     ],
+  }
+}
+
+const refreshUpdate = (model: Model): UpdateReturn => {
+  const refreshingModel = modifyFields(model, {
+    campaigns: () => CampaignListState.Loading(),
   })
+  return Option.match(refreshingModel.maybeSelectedAddress, {
+    onNone: () => ({
+      model: refreshingModel,
+      commands: [LoadCampaigns(), LoadFactoryInfo()],
+    }),
+    onSome: campaign => {
+      const detailLoad = startCampaignDetailLoad(refreshingModel, campaign)
+      return {
+        model: detailLoad.model,
+        commands: [
+          LoadCampaigns(),
+          LoadFactoryInfo(),
+          ...(detailLoad.commands ?? []),
+        ],
+      }
+    },
+  })
+}
 
 const applyWalletSnapshot = (
   model: Model,
@@ -99,15 +129,13 @@ const applyWalletSnapshot = (
   })
   return Option.match(nextModel.maybeSelectedAddress, {
     onNone: () => ({ model: nextModel }),
-    onSome: campaign => ({
-      model: nextModel,
-      commands: [
-        LoadCampaignDetail({
-          campaign,
-          maybeAccount: walletAccount(nextModel),
+    onSome: campaign =>
+      startCampaignDetailLoad(
+        modifyFields(nextModel, {
+          campaignDetail: () => CampaignDetailState.Loading(),
         }),
-      ],
-    }),
+        campaign,
+      ),
   })
 }
 
@@ -117,10 +145,31 @@ const setCreateFormError = (model: Model, error: FormError): Model =>
       modifyFields(form, { maybeError: () => Option.some(error) }),
   })
 
-const setEvidenceError = (model: Model, message: string): Model =>
+const writeEvidenceDraft = (model: Model, draft: EvidenceDraft): Model =>
   modifyFields(model, {
-    maybeEvidenceError: () => Option.some({ field: 'evidence', message }),
+    evidenceDrafts: drafts => {
+      const index = drafts.findIndex(
+        current => current.milestoneId === draft.milestoneId,
+      )
+      return index === -1
+        ? EffectArray.append(drafts, draft)
+        : drafts.map((current, draftIndex) =>
+            draftIndex === index ? draft : current,
+          )
+    },
   })
+
+const setEvidenceDraftError = (
+  model: Model,
+  milestoneId: number,
+  message: string,
+): Model =>
+  writeEvidenceDraft(
+    model,
+    modifyFields(evidenceDraftFor(model, milestoneId), {
+      maybeError: () => Option.some({ field: 'evidence', message }),
+    }),
+  )
 
 const startTransaction = (
   model: Model,
@@ -140,6 +189,34 @@ const startCampaignTransaction = (
   Option.isNone(connectedWriteAccount(model))
     ? { model }
     : startTransaction(model, intent)
+
+type MilestoneTransactionIntent = Extract<
+  TransactionIntent,
+  { readonly _tag: 'Object' | 'Release' }
+>
+
+const startMilestoneTransaction = (
+  model: Model,
+  intent: MilestoneTransactionIntent,
+  canAct: (detail: CampaignDetail, milestone: Milestone) => boolean,
+): UpdateReturn =>
+  Option.match(selectedDetail(model, intent.campaign), {
+    onNone: () => ({ model }),
+    onSome: detail =>
+      Option.match(
+        EffectArray.findFirst(
+          detail.milestones,
+          milestone => milestone.id === intent.milestoneId,
+        ),
+        {
+          onNone: () => ({ model }),
+          onSome: milestone =>
+            canAct(detail, milestone)
+              ? startCampaignTransaction(model, intent)
+              : { model },
+        },
+      ),
+  })
 
 const walletRequiredMessage = (networkName: string): string =>
   `Connect a wallet on ${networkName} before you submit this action.`
@@ -179,12 +256,7 @@ export const update = (model: Model, message: Message) =>
         wallet: () => WalletState.Failed({ error }),
       }),
     }),
-    ClickedRefreshCampaigns: () => ({
-      model: modifyFields(model, {
-        campaigns: () => CampaignListState.Loading(),
-      }),
-      commands: refreshCommands(model),
-    }),
+    ClickedRefreshCampaigns: () => refreshUpdate(model),
     CompletedLoadCampaigns: ({ campaigns }) => ({
       model: modifyFields(model, {
         campaigns: () => CampaignListState.Ready({ campaigns }),
@@ -195,34 +267,34 @@ export const update = (model: Model, message: Message) =>
         campaigns: () => CampaignListState.Failed({ error }),
       }),
     }),
-    SelectedCampaign: ({ address }) => ({
-      model: modifyFields(model, {
-        maybeSelectedAddress: () => Option.some(address),
-        campaignDetail: () => CampaignDetailState.Loading(),
-        contributionInput: () => '',
-        maybeContributionError: () => Option.none(),
-        evidenceInput: () => '',
-        maybeEvidenceError: () => Option.none(),
-      }),
-      commands: [
-        LoadCampaignDetail({
-          campaign: address,
-          maybeAccount: walletAccount(model),
+    SelectedCampaign: ({ address }) =>
+      startCampaignDetailLoad(
+        modifyFields(model, {
+          maybeSelectedAddress: () => Option.some(address),
+          campaignDetail: () => CampaignDetailState.Loading(),
+          contributionInput: () => '',
+          maybeContributionError: () => Option.none(),
+          evidenceDrafts: () => [],
         }),
-      ],
-    }),
+        address,
+      ),
     ClickedCloseCampaign: () => ({
       model: modifyFields(model, {
         maybeSelectedAddress: () => Option.none(),
         campaignDetail: () => CampaignDetailState.Idle(),
         contributionInput: () => '',
         maybeContributionError: () => Option.none(),
-        evidenceInput: () => '',
-        maybeEvidenceError: () => Option.none(),
+        evidenceDrafts: () => [],
       }),
     }),
-    CompletedLoadCampaignDetail: ({ address, detail }) =>
-      Option.match(model.maybeSelectedAddress, {
+    CompletedLoadCampaignDetail: ({ address, requestId, detail }) => {
+      if (
+        requestId !== model.detailRequestId ||
+        detail.summary.address !== address
+      ) {
+        return { model }
+      }
+      return Option.match(model.maybeSelectedAddress, {
         onNone: () => ({ model }),
         onSome: selected =>
           selected === address
@@ -233,9 +305,13 @@ export const update = (model: Model, message: Message) =>
                 }),
               }
             : { model },
-      }),
-    FailedLoadCampaignDetail: ({ address, error }) =>
-      Option.match(model.maybeSelectedAddress, {
+      })
+    },
+    FailedLoadCampaignDetail: ({ address, requestId, error }) => {
+      if (requestId !== model.detailRequestId) {
+        return { model }
+      }
+      return Option.match(model.maybeSelectedAddress, {
         onNone: () => ({ model }),
         onSome: selected =>
           selected === address
@@ -245,7 +321,8 @@ export const update = (model: Model, message: Message) =>
                 }),
               }
             : { model },
-      }),
+      })
+    },
     UpdatedCreateTitle: ({ value }) => ({
       model: modifyFields(model, {
         createForm: form =>
@@ -386,11 +463,14 @@ export const update = (model: Model, message: Message) =>
           )
         },
       }),
-    UpdatedEvidence: ({ value }) => ({
-      model: modifyFields(model, {
-        evidenceInput: () => value,
-        maybeEvidenceError: () => Option.none(),
-      }),
+    UpdatedEvidence: ({ milestoneId, value }) => ({
+      model: writeEvidenceDraft(
+        model,
+        modifyFields(evidenceDraftFor(model, milestoneId), {
+          value: () => value,
+          maybeError: () => Option.none(),
+        }),
+      ),
     }),
     SubmittedDeliver: ({ campaign, milestoneId }) =>
       Option.match(selectedDetail(model, campaign), {
@@ -399,14 +479,16 @@ export const update = (model: Model, message: Message) =>
           if (isWriteLocked(model.transaction)) {
             return { model }
           }
+          const draft = evidenceDraftFor(model, milestoneId)
           const maybeAccount = connectedWriteAccount(model)
           if (
             Option.isNone(maybeAccount) ||
             maybeAccount.value !== detail.summary.creator
           ) {
             return {
-              model: setEvidenceError(
+              model: setEvidenceDraftError(
                 model,
+                milestoneId,
                 'Connect the creator wallet on the configured network to deliver a milestone.',
               ),
             }
@@ -418,8 +500,9 @@ export const update = (model: Model, message: Message) =>
             ),
             {
               onNone: () => ({
-                model: setEvidenceError(
+                model: setEvidenceDraftError(
                   model,
+                  milestoneId,
                   'This milestone is not ready for delivery.',
                 ),
               }),
@@ -427,23 +510,28 @@ export const update = (model: Model, message: Message) =>
                 milestone.status._tag !== 'Pending' ||
                 effectiveCampaignStatus(detail)._tag !== 'Active'
                   ? {
-                      model: setEvidenceError(
+                      model: setEvidenceDraftError(
                         model,
+                        milestoneId,
                         'This milestone is not ready for delivery.',
                       ),
                     }
-                  : Option.match(parseEvidenceHash(model.evidenceInput), {
+                  : Option.match(parseEvidenceHash(draft.value), {
                       onNone: () => ({
-                        model: setEvidenceError(
+                        model: setEvidenceDraftError(
                           model,
+                          milestoneId,
                           'Enter a 0x-prefixed 32-byte evidence hash.',
                         ),
                       }),
                       onSome: evidenceHash =>
                         startTransaction(
-                          modifyFields(model, {
-                            maybeEvidenceError: () => Option.none(),
-                          }),
+                          writeEvidenceDraft(
+                            model,
+                            modifyFields(draft, {
+                              maybeError: () => Option.none(),
+                            }),
+                          ),
                           TransactionIntent.Deliver({
                             campaign,
                             milestoneId,
@@ -456,14 +544,16 @@ export const update = (model: Model, message: Message) =>
         },
       }),
     ClickedObject: ({ campaign, milestoneId }) =>
-      startCampaignTransaction(
+      startMilestoneTransaction(
         model,
         TransactionIntent.Object({ campaign, milestoneId }),
+        canObject,
       ),
     ClickedRelease: ({ campaign, milestoneId }) =>
-      startCampaignTransaction(
+      startMilestoneTransaction(
         model,
         TransactionIntent.Release({ campaign, milestoneId }),
+        canRelease,
       ),
     ClickedFinalize: ({ campaign }) =>
       startCampaignTransaction(model, TransactionIntent.Finalize({ campaign })),
@@ -501,31 +591,89 @@ export const update = (model: Model, message: Message) =>
     }),
     CompletedWaitForReceipt: ({ intent, receipt }) =>
       TransactionReceipt.match(receipt, {
-        Confirmed: ({ hash, blockNumber }) => ({
+        Confirmed: ({ hash, blockNumber }) => {
+          const refresh = refreshUpdate(model)
+          return {
+            model: modifyFields(refresh.model, {
+              transaction: () =>
+                TransactionState.Confirmed({ intent, hash, blockNumber }),
+            }),
+            commands: refresh.commands ?? [],
+          }
+        },
+        Reverted: ({ hash, blockNumber }) => {
+          const refresh = refreshUpdate(model)
+          return {
+            model: modifyFields(refresh.model, {
+              transaction: () =>
+                TransactionState.Reverted({ intent, hash, blockNumber }),
+            }),
+            commands: refresh.commands ?? [],
+          }
+        },
+      }),
+    FailedWaitForReceipt: ({ intent, hash, error }) =>
+      TransactionState.match(model.transaction, {
+        Idle: () => ({ model }),
+        Signing: () => ({ model }),
+        Pending: current =>
+          current.hash === hash
+            ? {
+                model: modifyFields(model, {
+                  transaction: () =>
+                    TransactionState.ReceiptUnknown({ intent, hash, error }),
+                }),
+              }
+            : { model },
+        ReceiptUnknown: () => ({ model }),
+        Confirmed: () => ({ model }),
+        Reverted: () => ({ model }),
+        WalletRejected: () => ({ model }),
+        Failed: () => ({ model }),
+      }),
+    ClickedRetryReceipt: () =>
+      TransactionState.match(model.transaction, {
+        Idle: () => ({ model }),
+        Signing: () => ({ model }),
+        Pending: () => ({ model }),
+        ReceiptUnknown: ({ intent, hash }) => ({
           model: modifyFields(model, {
-            transaction: () =>
-              TransactionState.Confirmed({ intent, hash, blockNumber }),
+            transaction: () => TransactionState.Pending({ intent, hash }),
           }),
-          commands: refreshCommands(model),
+          commands: [WaitForReceipt({ intent, hash })],
         }),
-        Reverted: ({ hash, blockNumber }) => ({
+        Confirmed: () => ({ model }),
+        Reverted: () => ({ model }),
+        WalletRejected: () => ({ model }),
+        Failed: () => ({ model }),
+      }),
+    DismissedTransactionFeedback: () =>
+      TransactionState.match(model.transaction, {
+        Idle: () => ({ model }),
+        Signing: () => ({ model }),
+        Pending: () => ({ model }),
+        ReceiptUnknown: () => ({ model }),
+        Confirmed: () => ({
           model: modifyFields(model, {
-            transaction: () =>
-              TransactionState.Reverted({ intent, hash, blockNumber }),
+            transaction: () => TransactionState.Idle(),
           }),
-          commands: refreshCommands(model),
+        }),
+        Reverted: () => ({
+          model: modifyFields(model, {
+            transaction: () => TransactionState.Idle(),
+          }),
+        }),
+        WalletRejected: () => ({
+          model: modifyFields(model, {
+            transaction: () => TransactionState.Idle(),
+          }),
+        }),
+        Failed: () => ({
+          model: modifyFields(model, {
+            transaction: () => TransactionState.Idle(),
+          }),
         }),
       }),
-    FailedWaitForReceipt: ({ intent, error }) => ({
-      model: modifyFields(model, {
-        transaction: () => TransactionState.Failed({ intent, error }),
-      }),
-    }),
-    DismissedTransactionFeedback: () => ({
-      model: modifyFields(model, {
-        transaction: () => TransactionState.Idle(),
-      }),
-    }),
   })
 
 // INIT
@@ -540,6 +688,7 @@ export const init = (config: AppConfig): UpdateReturn => ({
     wallet: WalletState.Disconnected(),
     campaigns: CampaignListState.Loading(),
     maybeSelectedAddress: Option.none(),
+    detailRequestId: 0,
     campaignDetail: CampaignDetailState.Idle(),
     createForm: {
       title: '',
@@ -551,8 +700,7 @@ export const init = (config: AppConfig): UpdateReturn => ({
     },
     contributionInput: '',
     maybeContributionError: Option.none(),
-    evidenceInput: '',
-    maybeEvidenceError: Option.none(),
+    evidenceDrafts: [],
     transaction: TransactionState.Idle(),
     maybeFactoryInfo: Option.none(),
   },

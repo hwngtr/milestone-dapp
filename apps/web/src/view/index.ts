@@ -2,7 +2,10 @@ import { Array as EffectArray, Option } from 'effect'
 import type { Html, HtmlBuilder } from 'foldkit/html'
 
 import {
+  canObject,
+  canRelease,
   effectiveCampaignStatus,
+  evidenceDraftFor,
   formatEth,
   formatTimestamp,
   isWriteLocked,
@@ -559,20 +562,14 @@ const milestoneCard = (
     onNone: () => false,
     onSome: account => account === detail.summary.creator,
   })
-  const isDonor = detail.donorContribution > 0n
-  const canDeliver =
+  const showDeliver =
     isCreator &&
     milestone.status._tag === 'Pending' &&
     effectiveCampaignStatus(detail)._tag === 'Active'
-  const canObject =
-    isDonor &&
-    milestone.status._tag === 'ChallengeWindow' &&
-    !milestone.donorObjected &&
-    detail.chainTimestamp < milestone.windowEndsAt
-  const canRelease =
-    milestone.status._tag === 'ChallengeWindow' &&
-    detail.chainTimestamp >= milestone.windowEndsAt
-  const evidenceError = errorText(model.maybeEvidenceError, 'evidence')
+  const showObject = canObject(detail, milestone)
+  const showRelease = canRelease(detail, milestone)
+  const evidenceDraft = evidenceDraftFor(model, milestone.id)
+  const evidenceError = errorText(evidenceDraft.maybeError, 'evidence')
 
   return h.keyed('li')(
     String(milestone.id),
@@ -646,7 +643,7 @@ const milestoneCard = (
             ['Your wallet objected to this milestone.'],
           )
         : h.empty,
-      canDeliver
+      showDeliver
         ? h.form(
             [
               h.Class('milestone-action-form'),
@@ -667,14 +664,16 @@ const milestoneCard = (
                 h.Name('evidenceHash'),
                 h.Type('text'),
                 h.Placeholder('0x followed by 64 hex characters'),
-                h.Value(model.evidenceInput),
+                h.Value(evidenceDraft.value),
                 h.Required(true),
                 h.Disabled(locked),
                 h.AriaInvalid(evidenceError !== ''),
                 h.AriaDescribedBy(
                   evidenceError === '' ? '' : `evidence-${milestone.id}-error`,
                 ),
-                h.OnInput(value => Message.UpdatedEvidence({ value })),
+                h.OnInput(value =>
+                  Message.UpdatedEvidence({ milestoneId: milestone.id, value }),
+                ),
               ]),
               evidenceError === ''
                 ? h.empty
@@ -699,7 +698,7 @@ const milestoneCard = (
       h.div(
         [h.Class('milestone-actions')],
         [
-          canObject
+          showObject
             ? actionButton(
                 'Object',
                 Message.ClickedObject({
@@ -711,7 +710,7 @@ const milestoneCard = (
                 'button-outline',
               )
             : h.empty,
-          canRelease
+          showRelease
             ? actionButton(
                 'Release',
                 Message.ClickedRelease({

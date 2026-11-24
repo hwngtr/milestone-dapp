@@ -11,11 +11,12 @@ import {
   SubmitTransaction,
   WaitForReceipt,
 } from './commands'
-import { effectiveCampaignStatus } from './domain'
+import { effectiveCampaignStatus, isWriteLocked } from './domain'
 import { init, update } from './main'
 import { Message } from './message'
 import {
   type ActionError,
+  CampaignDetailState,
   TransactionIntent,
   TransactionReceipt,
   WalletState,
@@ -90,6 +91,180 @@ describe('root update', () => {
     )
   })
 
+  test('selecting a campaign increments the detail request ID', () => {
+    story(
+      update,
+      given(testData.connectedModel),
+      message(
+        Message.SelectedCampaign({ address: testData.campaignSummary.address }),
+      ),
+      Command.expectExact(
+        LoadCampaignDetail({
+          campaign: testData.campaignSummary.address,
+          requestId: 1,
+          maybeAccount: Option.some(testData.donorSnapshot.account),
+        }),
+      ),
+      model(current => {
+        expect(current.detailRequestId).toBe(1)
+        expect(current.campaignDetail._tag).toBe('Loading')
+      }),
+      Command.resolve(
+        LoadCampaignDetail({
+          campaign: testData.campaignSummary.address,
+          requestId: 1,
+          maybeAccount: Option.some(testData.donorSnapshot.account),
+        }),
+        Message.CompletedLoadCampaignDetail({
+          address: testData.campaignSummary.address,
+          requestId: 1,
+          detail: testData.fundingDetail,
+        }),
+      ),
+      model(current => {
+        expect(current.campaignDetail._tag).toBe('Ready')
+      }),
+    )
+  })
+
+  test('rejects older detail responses and responses for an unselected address', () => {
+    story(
+      update,
+      given(
+        modifyFields(testData.connectedModel, {
+          maybeSelectedAddress: () =>
+            Option.some(testData.campaignSummary.address),
+          detailRequestId: () => 2,
+          campaignDetail: () => CampaignDetailState.Loading(),
+        }),
+      ),
+      message(
+        Message.CompletedLoadCampaignDetail({
+          address: testData.campaignSummary.address,
+          requestId: 1,
+          detail: testData.fundingDetail,
+        }),
+      ),
+      message(
+        Message.FailedLoadCampaignDetail({
+          address: testData.campaignSummary.address,
+          requestId: 1,
+          error: rpcFailure,
+        }),
+      ),
+      Command.expectNone(),
+      model(current => {
+        expect(current.campaignDetail._tag).toBe('Loading')
+      }),
+    )
+
+    story(
+      update,
+      given(
+        modifyFields(testData.connectedModel, {
+          maybeSelectedAddress: () =>
+            Option.some(testData.otherCampaignAddress),
+          detailRequestId: () => 3,
+          campaignDetail: () => CampaignDetailState.Loading(),
+        }),
+      ),
+      message(
+        Message.CompletedLoadCampaignDetail({
+          address: testData.campaignSummary.address,
+          requestId: 3,
+          detail: testData.fundingDetail,
+        }),
+      ),
+      Command.expectNone(),
+      model(current => {
+        expect(current.campaignDetail._tag).toBe('Loading')
+      }),
+    )
+  })
+
+  test('a wallet change starts a new detail request for the new account', () => {
+    story(
+      update,
+      given(testData.fundingModel),
+      message(
+        Message.CompletedReadWallet({
+          maybeSnapshot: Option.some(testData.creatorSnapshot),
+        }),
+      ),
+      Command.expectExact(
+        LoadCampaignDetail({
+          campaign: testData.campaignSummary.address,
+          requestId: 1,
+          maybeAccount: Option.some(testData.creatorSnapshot.account),
+        }),
+      ),
+      model(current => {
+        expect(current.detailRequestId).toBe(1)
+        expect(current.campaignDetail._tag).toBe('Loading')
+      }),
+      Command.resolve(
+        LoadCampaignDetail({
+          campaign: testData.campaignSummary.address,
+          requestId: 1,
+          maybeAccount: Option.some(testData.creatorSnapshot.account),
+        }),
+        Message.CompletedLoadCampaignDetail({
+          address: testData.campaignSummary.address,
+          requestId: 1,
+          detail: testData.fundingDetail,
+        }),
+      ),
+    )
+  })
+
+  test('refresh starts a new detail request and accepts only that response', () => {
+    story(
+      update,
+      given(modifyFields(testData.fundingModel, { detailRequestId: () => 4 })),
+      message(Message.ClickedRefreshCampaigns()),
+      Command.expectExact(
+        LoadCampaigns,
+        LoadFactoryInfo,
+        LoadCampaignDetail({
+          campaign: testData.campaignSummary.address,
+          requestId: 5,
+          maybeAccount: Option.some(testData.donorSnapshot.account),
+        }),
+      ),
+      model(current => {
+        expect(current.detailRequestId).toBe(5)
+        expect(current.campaigns._tag).toBe('Loading')
+      }),
+      Command.resolveAllExact(
+        [
+          LoadCampaigns,
+          Message.CompletedLoadCampaigns({
+            campaigns: [testData.campaignSummary],
+          }),
+        ],
+        [
+          LoadFactoryInfo,
+          Message.CompletedLoadFactoryInfo({ info: testData.factoryInfo }),
+        ],
+        [
+          LoadCampaignDetail({
+            campaign: testData.campaignSummary.address,
+            requestId: 5,
+            maybeAccount: Option.some(testData.donorSnapshot.account),
+          }),
+          Message.CompletedLoadCampaignDetail({
+            address: testData.campaignSummary.address,
+            requestId: 5,
+            detail: testData.fundingDetail,
+          }),
+        ],
+      ),
+      model(current => {
+        expect(current.campaignDetail._tag).toBe('Ready')
+      }),
+    )
+  })
+
   test('invalid contribution input shows a field error without a write', () => {
     story(
       update,
@@ -108,7 +283,7 @@ describe('root update', () => {
     )
   })
 
-  test('valid contribution moves from Signing to Pending to WalletRejected', () => {
+  test('receipt uncertainty locks writes and retries the same broadcast', () => {
     story(
       update,
       given(testData.fundingModel),
@@ -129,7 +304,12 @@ describe('root update', () => {
           hash: testData.transactionHash,
         }),
       ),
-      Command.expectExact(WaitForReceipt),
+      Command.expectExact(
+        WaitForReceipt({
+          intent: testData.pendingIntent,
+          hash: testData.transactionHash,
+        }),
+      ),
       model(current => {
         expect(current.transaction._tag).toBe('Pending')
       }),
@@ -137,11 +317,48 @@ describe('root update', () => {
         WaitForReceipt,
         Message.FailedWaitForReceipt({
           intent: testData.pendingIntent,
+          hash: testData.transactionHash,
           error: rpcFailure,
         }),
       ),
       model(current => {
-        expect(current.transaction._tag).toBe('Failed')
+        expect(current.transaction._tag).toBe('ReceiptUnknown')
+        expect(isWriteLocked(current.transaction)).toBe(true)
+      }),
+      message(
+        Message.SubmittedContribution({
+          campaign: testData.campaignSummary.address,
+        }),
+      ),
+      Command.expectNone(),
+      message(Message.DismissedTransactionFeedback()),
+      Command.expectNone(),
+      model(current => {
+        expect(current.transaction._tag).toBe('ReceiptUnknown')
+      }),
+      message(Message.ClickedRetryReceipt()),
+      Command.expectExact(
+        WaitForReceipt({
+          intent: testData.pendingIntent,
+          hash: testData.transactionHash,
+        }),
+      ),
+      model(current => {
+        expect(current.transaction._tag).toBe('Pending')
+      }),
+      Command.resolve(
+        WaitForReceipt({
+          intent: testData.pendingIntent,
+          hash: testData.transactionHash,
+        }),
+        Message.FailedWaitForReceipt({
+          intent: testData.pendingIntent,
+          hash: testData.transactionHash,
+          error: rpcFailure,
+        }),
+      ),
+      model(current => {
+        expect(current.transaction._tag).toBe('ReceiptUnknown')
       }),
     )
   })
@@ -212,6 +429,7 @@ describe('root update', () => {
       ),
       model(current => {
         expect(current.transaction._tag).toBe('Confirmed')
+        expect(current.detailRequestId).toBe(1)
       }),
       Command.resolveAllExact(
         [
@@ -225,9 +443,14 @@ describe('root update', () => {
           Message.CompletedLoadFactoryInfo({ info: testData.factoryInfo }),
         ],
         [
-          LoadCampaignDetail,
+          LoadCampaignDetail({
+            campaign: testData.campaignSummary.address,
+            requestId: 1,
+            maybeAccount: Option.some(testData.donorSnapshot.account),
+          }),
           Message.CompletedLoadCampaignDetail({
             address: testData.campaignSummary.address,
+            requestId: 1,
             detail: testData.fundingDetail,
           }),
         ],
@@ -250,6 +473,7 @@ describe('root update', () => {
       ),
       model(current => {
         expect(current.transaction._tag).toBe('Reverted')
+        expect(current.detailRequestId).toBe(1)
       }),
       Command.resolveAllExact(
         [
@@ -263,9 +487,14 @@ describe('root update', () => {
           Message.CompletedLoadFactoryInfo({ info: testData.factoryInfo }),
         ],
         [
-          LoadCampaignDetail,
+          LoadCampaignDetail({
+            campaign: testData.campaignSummary.address,
+            requestId: 1,
+            maybeAccount: Option.some(testData.donorSnapshot.account),
+          }),
           Message.CompletedLoadCampaignDetail({
             address: testData.campaignSummary.address,
+            requestId: 1,
             detail: testData.fundingDetail,
           }),
         ],
@@ -277,7 +506,7 @@ describe('root update', () => {
     story(
       update,
       given(testData.creatorModel),
-      message(Message.UpdatedEvidence({ value: 'not-a-hash' })),
+      message(Message.UpdatedEvidence({ milestoneId: 0, value: 'not-a-hash' })),
       message(
         Message.SubmittedDeliver({
           campaign: testData.campaignSummary.address,
@@ -287,7 +516,16 @@ describe('root update', () => {
       Command.expectNone(),
       model(current => {
         expect(current.transaction._tag).toBe('Idle')
-        expect(current.maybeEvidenceError._tag).toBe('Some')
+        expect(current.evidenceDrafts).toEqual([
+          {
+            milestoneId: 0,
+            value: 'not-a-hash',
+            maybeError: Option.some({
+              field: 'evidence',
+              message: 'Enter a 0x-prefixed 32-byte evidence hash.',
+            }),
+          },
+        ])
       }),
     )
   })
@@ -296,7 +534,12 @@ describe('root update', () => {
     story(
       update,
       given(testData.creatorModel),
-      message(Message.UpdatedEvidence({ value: testData.evidenceHash })),
+      message(
+        Message.UpdatedEvidence({
+          milestoneId: 0,
+          value: testData.evidenceHash,
+        }),
+      ),
       message(
         Message.SubmittedDeliver({
           campaign: testData.campaignSummary.address,
@@ -318,6 +561,87 @@ describe('root update', () => {
           error: rejection,
         }),
       ),
+    )
+  })
+
+  test('delivery reads only the submitted milestone evidence draft', () => {
+    story(
+      update,
+      given(testData.creatorModel),
+      message(Message.UpdatedEvidence({ milestoneId: 0, value: 'not-a-hash' })),
+      message(
+        Message.SubmittedDeliver({
+          campaign: testData.campaignSummary.address,
+          milestoneId: 0,
+        }),
+      ),
+      Command.expectNone(),
+      message(
+        Message.UpdatedEvidence({
+          milestoneId: 2,
+          value: testData.secondEvidenceHash,
+        }),
+      ),
+      message(
+        Message.SubmittedDeliver({
+          campaign: testData.campaignSummary.address,
+          milestoneId: 2,
+        }),
+      ),
+      Command.expectHas(SubmitTransaction),
+      model(current => {
+        expect(current.transaction._tag).toBe('Signing')
+        expect(current.evidenceDrafts).toEqual([
+          {
+            milestoneId: 0,
+            value: 'not-a-hash',
+            maybeError: Option.some({
+              field: 'evidence',
+              message: 'Enter a 0x-prefixed 32-byte evidence hash.',
+            }),
+          },
+          {
+            milestoneId: 2,
+            value: testData.secondEvidenceHash,
+            maybeError: Option.none(),
+          },
+        ])
+      }),
+      Command.resolve(
+        SubmitTransaction,
+        Message.FailedSubmitTransaction({
+          intent: TransactionIntent.Deliver({
+            campaign: testData.campaignSummary.address,
+            milestoneId: 2,
+            evidenceHash: testData.secondEvidenceHash,
+          }),
+          error: rejection,
+        }),
+      ),
+    )
+  })
+
+  test('canceled campaigns reject object and release during a challenge window', () => {
+    story(
+      update,
+      given(testData.canceledModel),
+      message(
+        Message.ClickedObject({
+          campaign: testData.campaignSummary.address,
+          milestoneId: 1,
+        }),
+      ),
+      Command.expectNone(),
+      message(
+        Message.ClickedRelease({
+          campaign: testData.campaignSummary.address,
+          milestoneId: 2,
+        }),
+      ),
+      Command.expectNone(),
+      model(current => {
+        expect(current.transaction._tag).toBe('Idle')
+      }),
     )
   })
 

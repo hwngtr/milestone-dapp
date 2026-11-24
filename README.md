@@ -72,8 +72,9 @@ make web-check
 
 The client lists campaigns and opens campaign detail. It connects MetaMask and switches networks.
 It supports campaign creation, contributions, finalization, milestone delivery, objections, release,
-refunds, and creator withdrawal. It shows Signing, Pending, Confirmed, Reverted, WalletRejected, and
-Failed states. Deadline status uses the latest chain block timestamp.
+refunds, and creator withdrawal. It shows Signing, Pending, ReceiptUnknown, Confirmed, Reverted,
+WalletRejected, and Failed states. A receipt timeout keeps writes locked and retries only the receipt.
+Deadline status uses the latest chain block timestamp.
 
 ## Deferred service plane
 

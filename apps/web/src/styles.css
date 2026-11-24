@@ -842,6 +842,11 @@ textarea[aria-invalid='true'] {
   border-left: 6px solid #c58b2d;
 }
 
+.transaction-receipt-unknown {
+  border-left: 6px solid #c58b2d;
+  background: #f7e5cf;
+}
+
 .transaction-confirmed {
   border-left: 6px solid var(--moss);
 }

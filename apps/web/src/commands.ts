@@ -67,21 +67,30 @@ export const LoadCampaigns = Command.define('LoadCampaigns', {
 export const LoadCampaignDetail = Command.define('LoadCampaignDetail', {
   args: {
     campaign: Address,
+    requestId: Schema.Number,
     maybeAccount: Schema.Option(Address),
   },
   messages: [
     Message.CompletedLoadCampaignDetail,
     Message.FailedLoadCampaignDetail,
   ],
-  execute: ({ campaign, maybeAccount }) =>
+  execute: ({ campaign, requestId, maybeAccount }) =>
     ChainService.pipe(
       Effect.flatMap(chain => chain.getCampaignDetail(campaign, maybeAccount)),
       Effect.map(detail =>
-        Message.CompletedLoadCampaignDetail({ address: campaign, detail }),
+        Message.CompletedLoadCampaignDetail({
+          address: campaign,
+          requestId,
+          detail,
+        }),
       ),
       Effect.catch(error =>
         Effect.succeed(
-          Message.FailedLoadCampaignDetail({ address: campaign, error }),
+          Message.FailedLoadCampaignDetail({
+            address: campaign,
+            requestId,
+            error,
+          }),
         ),
       ),
     ),
@@ -115,7 +124,7 @@ export const WaitForReceipt = Command.define('WaitForReceipt', {
         Message.CompletedWaitForReceipt({ intent, receipt }),
       ),
       Effect.catch(error =>
-        Effect.succeed(Message.FailedWaitForReceipt({ intent, error })),
+        Effect.succeed(Message.FailedWaitForReceipt({ intent, hash, error })),
       ),
     ),
 })

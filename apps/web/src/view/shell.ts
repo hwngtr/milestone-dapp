@@ -141,6 +141,36 @@ export const transactionFeedbackView = (
           h.code([], [shortHash(hash)]),
         ],
       ),
+    ReceiptUnknown: ({ intent, hash, error }) =>
+      h.div(
+        [
+          h.Class('transaction-feedback transaction-receipt-unknown'),
+          h.Role('alert'),
+        ],
+        [
+          h.strong([], ['Receipt unknown']),
+          h.p(
+            [],
+            [
+              `${transactionIntentCopy(intent)} was broadcast, but its receipt is not confirmed. ${error.message}`,
+            ],
+          ),
+          h.code([], [hash]),
+          h.p(
+            [],
+            [
+              'The transaction may still be included. Retry the receipt check. Do not send this action again.',
+            ],
+          ),
+          actionButton(
+            'Retry receipt',
+            Message.ClickedRetryReceipt(),
+            false,
+            h,
+            'button-outline',
+          ),
+        ],
+      ),
     Confirmed: ({ intent, hash, blockNumber }) =>
       h.div(
         [

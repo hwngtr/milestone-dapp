@@ -6,9 +6,11 @@ import {
   CampaignStatus,
   CreateCampaignValidation,
   type CreateForm,
+  EvidenceDraft,
   EvidenceHash,
   type FactoryInfo,
   type FormError,
+  type Milestone,
   MilestoneStatus,
   type Model,
   TransactionIntent,
@@ -211,6 +213,31 @@ export const parseEvidenceHash = (
 ): Option.Option<DeliveryEvidenceHash> => decodeEvidenceHash(input.trim())
 
 /**
+ * Returns one milestone's evidence draft, or an empty draft when none exists.
+ * @param model Root application Model.
+ * @param milestoneId Milestone that owns the draft.
+ */
+export const evidenceDraftFor = (
+  model: Model,
+  milestoneId: number,
+): EvidenceDraft =>
+  Option.match(
+    EffectArray.findFirst(
+      model.evidenceDrafts,
+      draft => draft.milestoneId === milestoneId,
+    ),
+    {
+      onNone: () =>
+        EvidenceDraft.make({
+          milestoneId,
+          value: '',
+          maybeError: Option.none(),
+        }),
+      onSome: draft => draft,
+    },
+  )
+
+/**
  * Converts a stored uint8 campaign status into its domain variant.
  * @param value Contract status value.
  */
@@ -278,6 +305,34 @@ export const effectiveCampaignStatus = (
   })
 
 /**
+ * Reports whether a donor can object to one milestone in the current chain state.
+ * @param detail Campaign detail read at one chain block.
+ * @param milestone Milestone evaluated for the donor action.
+ */
+export const canObject = (
+  detail: CampaignDetail,
+  milestone: Milestone,
+): boolean =>
+  effectiveCampaignStatus(detail)._tag === 'Active' &&
+  detail.donorContribution > 0n &&
+  milestone.status._tag === 'ChallengeWindow' &&
+  !milestone.donorObjected &&
+  detail.chainTimestamp < milestone.windowEndsAt
+
+/**
+ * Reports whether anyone can release one milestone in the current chain state.
+ * @param detail Campaign detail read at one chain block.
+ * @param milestone Milestone evaluated for release.
+ */
+export const canRelease = (
+  detail: CampaignDetail,
+  milestone: Milestone,
+): boolean =>
+  effectiveCampaignStatus(detail)._tag === 'Active' &&
+  milestone.status._tag === 'ChallengeWindow' &&
+  detail.chainTimestamp >= milestone.windowEndsAt
+
+/**
  * Reports whether the active transaction blocks another write.
  * @param transaction Current transaction feedback state.
  */
@@ -286,6 +341,7 @@ export const isWriteLocked = (transaction: TransactionState): boolean =>
     Idle: () => false,
     Signing: () => true,
     Pending: () => true,
+    ReceiptUnknown: () => true,
     Confirmed: () => false,
     Reverted: () => false,
     WalletRejected: () => false,

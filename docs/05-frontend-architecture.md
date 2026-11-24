@@ -2,7 +2,7 @@
 
 ## Goal
 
-Build a browser application that lists campaigns, opens one campaign, connects MetaMask, and submits every campaign action. The application must show signing, pending, confirmed, reverted, and wallet-rejected states. It must run against Anvil and an Alchemy RPC endpoint.
+Build a browser application that lists campaigns, opens one campaign, connects MetaMask, and submits every campaign action. The application must show signing, pending, receipt-unknown, confirmed, reverted, wallet-rejected, and failed states. It must run against Anvil and an Alchemy RPC endpoint.
 
 ## Considered shapes
 
@@ -31,7 +31,7 @@ Advantages:
 - The project remains small enough to review.
 
 Disadvantages:
-- `main.ts` can grow as features are added.
+- `main.ts` can grow as the application gains features.
 - A later rewrite may be needed if the app gains independent pages.
 
 ## Decision
@@ -46,13 +46,15 @@ The root Model is the only mutable application state.
 |---|---|---|
 | Wallet | Root Model | `Disconnected`, `Connecting`, `Connected`, `WrongNetwork`, `Failed` |
 | Campaign list | Root Model | `Idle`, `Loading`, `Ready`, `Failed` |
-| Selected campaign | Root Model | `Option<CampaignAddress>` plus a load state |
+| Selected campaign | Root Model | `Option<CampaignAddress>`, a load state, and a numeric `detailRequestId` |
 | Create form | Root Model | String fields plus `Option<FormError>` |
-| Contribution input | Root Model | String field |
-| Evidence input | Root Model | String field |
-| Transaction | Root Model | `Idle`, `Signing`, `Pending`, `Confirmed`, `Reverted`, `Failed` |
+| Contribution input | Root Model | String field plus `Option<FormError>` |
+| Evidence input | Root Model | One draft per milestone, with value and `Option<FormError>` |
+| Transaction | Root Model | `Idle`, `Signing`, `Pending`, `ReceiptUnknown`, `Confirmed`, `Reverted`, `WalletRejected`, `Failed` |
 
 Commands and Subscriptions never mutate the Model. They return Messages. Only `update` changes state.
+
+Every campaign-detail dispatch increments `detailRequestId`. Both detail result Messages carry that ID. `update` accepts a result only when the ID is current and the response address is still selected. Selection, wallet changes, refresh, and receipt refresh all start a new request.
 
 ## Domain data
 
@@ -62,9 +64,9 @@ The chain adapter parses RPC values once. The rest of the application receives d
 - `CampaignDetail`: summary fields plus stored status, total raised, challenge window, locked deposit, donor contribution, milestones, and creator withdrawable amount.
 - `Milestone`: id, amount, status, delivered time, window end, objection weight, quorum, evidence hash, and donor-objected flag.
 - `TransactionIntent`: create, contribute, deliver, object, release, finalize, claim refund, or withdraw.
-- `ActionError`: stable code, safe message, and retryable flag.
+- `ActionError`: stable code, safe message, and retryable flag. `mapActionError` separates user rejection, insufficient funds, gas-estimation failure, contract revert, generic wallet failure, and RPC unavailability.
 
-The UI derives the effective campaign status from stored status, deadline, goal, and total raised. This matches the contract's lazy deadline transition without writing to the chain during a read.
+The UI derives the effective campaign status from stored status, deadline, goal, and total raised. This matches the contract's lazy deadline transition without writing to the chain during a read. The view and `update` share the same object and release eligibility rules. Both require the effective campaign status to be `Active`.
 
 ## Transaction flow
 
@@ -74,15 +76,16 @@ The UI derives the effective campaign status from stored status, deadline, goal,
 4. A returned hash produces `Pending` and starts `WaitForReceipt`.
 5. A successful receipt produces `Confirmed`.
 6. A reverted receipt produces `Reverted`.
-7. A wallet rejection or RPC failure produces `Failed`.
+7. A wallet rejection produces `WalletRejected`. Another pre-broadcast failure produces `Failed`.
+8. A receipt-wait failure after broadcast produces `ReceiptUnknown`. The UI shows the hash and a `Retry receipt` action. Retry calls `WaitForReceipt` with the same intent and hash. It never calls `SubmitTransaction` again.
 
-Only one transaction is active at a time. The UI disables other write actions while the transaction is `Signing` or `Pending`.
+Only one transaction is active at a time. The UI disables other write actions while the transaction is `Signing`, `Pending`, or `ReceiptUnknown`. `ReceiptUnknown` cannot be dismissed.
 
 ## Module boundaries
 
 ```text
 apps/web/src/
-  main.ts             Model, Message, init, update, view composition
+  main.ts             init, update, view composition, root re-exports
   model.ts            Schemas and domain types
   message.ts          Message union
   domain.ts           Pure status, validation, and formatting rules
@@ -91,7 +94,7 @@ apps/web/src/
   chain.ts            Effect service port
   config.ts           Boundary parsing for Vite environment values
   abi.ts              Campaign and factory ABI
-  adapters/viem.ts    Alchemy/Anvil reads, MetaMask writes, receipt polling
+  adapters/viem.ts    Alchemy/Anvil reads, MetaMask writes, receipt polling, error mapping
   view/               Pure HTML view helpers and styles
   entry.ts            Runtime bootstrap
 ```
@@ -100,28 +103,29 @@ The Alchemy URL, factory address, chain ID, and deployment block enter through `
 
 ## Provider boundary
 
-`ChainService` is the only application port. `ViemChainService` is the only adapter that imports viem. The public client uses the configured RPC URL. The wallet client uses the injected EIP-1193 provider. Local development defaults to Anvil. Sepolia uses an Alchemy URL supplied through environment configuration.
+`ChainService` is the only application port. `makeChainService` in `src/adapters/viem.ts` is the only adapter that imports viem. The public client uses the configured RPC URL. The wallet client uses the injected EIP-1193 provider. Local development defaults to Anvil. Sepolia uses an Alchemy URL supplied through environment configuration.
 
-The frontend does not hide an Alchemy key. A browser-visible key must have domain restrictions and a spending limit. The README must state this.
+The frontend does not hide an Alchemy key. A browser-visible key must have domain restrictions and a spending limit. The README states this.
 
 ## Contract read API
 
-Add these views without changing storage layout or authority:
+The adapter reads these views without changing storage layout or authority:
 
 - `milestoneView(uint8)` returns amount, delivered time, window end, objection weight, quorum, and status.
 - `hasObjected(uint8, address)` returns the donor's objection flag.
 - `creatorWithdrawableAmount()` returns creator credit minus withdrawn credit.
 
-Add the existing `challengeWindow()` and `lockedDeposit()` getters to `ICampaign`.
+The adapter also reads the existing `challengeWindow()` and `lockedDeposit()` getters from `ICampaign`.
 
 ## Verification
 
-- Foundry tests cover every new view and all existing invariants.
-- Story tests cover transaction transitions and validation.
-- Scene tests cover wallet connection, campaign selection, contribution, and transaction feedback.
-- A viem integration script runs create, contribute, finalize, deliver, object, release, refund, and withdraw against Anvil.
-- A local browser pass loads the built UI against a real Anvil deployment.
-- `forge test`, web typecheck, lint, unit tests, and production build must pass.
+- Foundry runs 47 tests across three suites, including four invariant properties.
+- The web suite runs 51 tests: 21 Story, 20 Scene, 4 configuration, and 6 error-mapping tests.
+- Story tests cover transaction transitions, stale detail rejection, validation, and per-milestone evidence drafts.
+- Scene tests cover wallet connection, campaign selection, contribution, receipt retry, and transaction feedback.
+- The repository has no viem integration script. `deploy/demo.sh` exercises the contract lifecycle on Anvil with Foundry and `cast`.
+- A manual browser pass against a real Anvil deployment remains a release requirement.
+- `forge test`, `forge snapshot --check`, web typecheck, lint, tests, and production build must pass.
 
 ## Non-goals for Weeks 5-6
 
@@ -129,5 +133,5 @@ Add the existing `challengeWindow()` and `lockedDeposit()` getters to `ICampaign
 - R2 evidence upload.
 - zkSync deployment.
 - Production key secrecy.
--ERC-20 contributions.
+- ERC-20 contributions.
 - A production indexer.

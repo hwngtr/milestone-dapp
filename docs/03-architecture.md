@@ -156,10 +156,10 @@ while the chain keeps the evidence hash. Neither service is required for the cur
 
 | Failure | Effect | System behaviour |
 |---|---|---|
-| RPC provider down | Reads and receipt polling fail | Adapter returns a typed RPC error. The UI offers a retry for reads |
+| RPC provider down | Reads and receipt polling fail | Adapter returns a typed RPC error. The UI offers a retry for reads. A post-broadcast receipt failure becomes `ReceiptUnknown` and keeps writes locked |
 | Wallet rejects | No transaction hash | Client sets the transaction to `WalletRejected`. No receipt is claimed |
 | Wallet is on the wrong chain | Write attempt | Client disables writes, shows the expected chain, and offers a network switch |
-| Receipt delay | Transaction remains pending | viem polls every two seconds. The UI never reports success early |
+| Receipt delay or timeout | Transaction hash exists | viem polls every two seconds. On failure, the client shows `ReceiptUnknown`, keeps writes locked, and retries only the receipt with the same hash |
 | Reorg | Latest reads can change | Client refreshes chain state. It does not claim finalized-depth finality |
 | D1 down, deferred | Projection reads would fail | Planned Worker would fall back to direct RPC reads |
 | Webhook dropped, deferred | Projection would become stale | Planned Cron reconciler would replay from the last applied block |
