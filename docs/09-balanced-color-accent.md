@@ -13,8 +13,8 @@ Keep the readable layout from `docs/08-readability-redesign.md`. Restore the use
 | Ink | `#1b1d18` | Primary text |
 | Muted | `#5f6358` | Secondary text |
 | Line | `#d6d0c0` | Borders and rules |
-| Orange | `#ef5b2a` | Brand accent, rules, progress, large text |
-| Orange strong | `#b93a1a` | Primary button and small text on orange |
+| Orange | `#ef5b2a` | Graphic accents, rules, progress, logo, underline |
+| Orange strong | `#b93a1a` | Colored text, focus ring, primary button |
 | Moss | `#526649` | Confirmation and release |
 | Danger | `#9e3427` | Errors |
 
@@ -36,15 +36,15 @@ Replace the current wordmark treatment with a clean geometric mark.
 Add color only where it supports hierarchy:
 
 - Masthead bottom rule uses bright orange.
-- Hero heading keeps `Fund work.` in ink and sets `Release proof.` in bright orange.
-- A thin orange underline draws beneath the orange phrase on first load.
-- Section eyebrows use orange.
-- Campaign row numbers use orange.
+- Hero heading keeps `Fund work.` in ink and sets `Release proof.` in orange strong.
+- A thin bright orange underline draws beneath the orange phrase on first load.
+- Section eyebrows use orange strong.
+- Campaign row numbers use orange strong.
 - Campaign row hover shows a subtle orange left rule.
 - Create panel has a 3 pixel orange top border.
 - Primary button uses orange strong with near-white text.
 - Funding progress uses bright orange.
-- Milestone numbers use orange.
+- Milestone numbers use orange strong.
 - Footer rule uses bright orange.
 
 Do not add color or texture to input backgrounds, body text, fact labels, evidence hashes, or long-form content.
