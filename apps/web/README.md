@@ -4,7 +4,7 @@ Foldkit, Effect, and viem client for the Milestone escrow-crowdfunding contracts
 
 ## Interface
 
-The web client uses a Riso-inspired print layer with deterministic SVG paper and halftone tiles, registration marks, hard shadows, and CSS-only feedback. Reduced-motion preferences keep gentle opacity changes and remove movement.
+The web client uses a readability-first layout. Campaigns and milestones are open rows. Forms and transaction feedback use solid surfaces and clear borders. Riso color appears only in small brand accents. Motion confirms button presses, row hover, focus, and transaction feedback. Reduced-motion preferences remove transform movement.
 
 ## Local development
 

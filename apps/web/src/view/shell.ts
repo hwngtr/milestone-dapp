@@ -104,13 +104,16 @@ export const wrongNetworkBanner = (
 /** Renders the masthead, network identity, and wallet controls. */
 export const mastheadView = (model: Model, h: HtmlBuilder<MessageType>): Html =>
   h.header(
-    [h.Class('masthead print-reveal reveal-1')],
+    [h.Class('masthead')],
     [
       h.div(
         [h.Class('brand-lockup')],
         [
           h.p([h.Class('eyebrow')], ['On-chain escrow / public ledger']),
-          h.p([h.Class('wordmark')], ['MILESTONE']),
+          h.p(
+            [h.Class('wordmark')],
+            ['MILESTONE', h.span([h.Class('brand-mark'), h.AriaHidden(true)])],
+          ),
         ],
       ),
       walletPanel(model, h),

@@ -23,13 +23,12 @@ Advantages:
 - Fast to deliver.
 
 Disadvantages:
-- The layout still depends on many boxes and oversized display type.
-- The content remains visually busy.
+- The layout depends on many boxes and oversized display type. The content remains visually busy.
 - It does not address the user's request to redesign from the ground up.
 
 ### Shape B. Rebuild the visual hierarchy
 
-Use a compact masthead, a short editorial introduction, an open campaign ledger, a clean create panel, a simple campaign header, open milestone rows, and a quiet action panel.
+Use a compact masthead and a short editorial introduction. Use an open campaign ledger, a clean create panel, and a simple campaign header. Use open milestone rows and a quiet action panel.
 
 Advantages:
 - Important information has the strongest contrast.
@@ -106,6 +105,6 @@ No continuous background motion. No page-load clip animation. No stagger. No ani
 
 - Run typecheck, lint, all 56 web tests, and production build.
 - Inspect desktop and 390 by 844 mobile renders.
-- Check normal and reduced motion.
-- Check Lighthouse accessibility and best practices.
-- Confirm all campaign actions still work.
+- Exercise normal and reduced motion.
+- Measure Lighthouse accessibility and best practices.
+- Test all campaign actions still work.
