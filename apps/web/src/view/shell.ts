@@ -112,7 +112,16 @@ export const mastheadView = (model: Model, h: HtmlBuilder<MessageType>): Html =>
           h.p([h.Class('eyebrow')], ['On-chain escrow / public ledger']),
           h.p(
             [h.Class('wordmark')],
-            ['MILESTONE', h.span([h.Class('brand-mark'), h.AriaHidden(true)])],
+            [
+              h.img([
+                h.Class('brand-mark'),
+                h.Src('/riso/milestone-mark.svg'),
+                h.Alt(''),
+                h.Width('30'),
+                h.Height('30'),
+              ]),
+              'MILESTONE',
+            ],
           ),
         ],
       ),

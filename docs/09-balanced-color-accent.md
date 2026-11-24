@@ -70,4 +70,4 @@ No continuous motion. No clip-path. No stagger. Reduced motion keeps color feedb
 - Inspect desktop and 390 by 844 mobile renders.
 - Check Lighthouse accessibility and best practices.
 - Check reduced motion.
-- Confirm the logo, headline, form, rows, and detail remain readable.
+- Check the logo, headline, form, rows, and detail remain readable.

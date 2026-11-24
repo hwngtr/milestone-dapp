@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <defs>
-    <pattern id="coral-halftone" width="16" height="16" patternUnits="userSpaceOnUse">
-      <circle cx="4" cy="4" r="2.6" fill="#d94f70" fill-opacity=".58"/>
-      <circle cx="12" cy="12" r="1.7" fill="#d94f70" fill-opacity=".42"/>
-    </pattern>
-  </defs>
-  <rect width="128" height="128" fill="url(#coral-halftone)"/>
-</svg>

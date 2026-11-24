@@ -1,6 +1,8 @@
 # Readability Redesign
 
 > Supersedes the Riso-heavy interface in `docs/07-riso-interface.md`. The current design keeps Riso only as a small brand accent.
+>
+> `docs/09-balanced-color-accent.md` extends this redesign. It restores the warm colorway and adds selective accents.
 
 ## Goal
 

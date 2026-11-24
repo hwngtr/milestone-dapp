@@ -337,7 +337,13 @@ const ledgerLayout = (model: Model, h: HtmlBuilder<Message>): Html =>
             [h.Class('intro-copy-block')],
             [
               h.p([h.Class('eyebrow')], ['Escrow, not custody']),
-              h.h2([h.Id('ledger-title')], ['Fund work. Release proof.']),
+              h.h2(
+                [h.Id('ledger-title')],
+                [
+                  'Fund work. ',
+                  h.span([h.Class('hero-release')], ['Release proof.']),
+                ],
+              ),
               h.p(
                 [h.Class('intro-copy')],
                 [
@@ -404,7 +410,16 @@ const ledgerLayout = (model: Model, h: HtmlBuilder<Message>): Html =>
                   h.div(
                     [],
                     [
-                      h.p([h.Class('eyebrow')], ['Public registry']),
+                      h.p(
+                        [h.Class('eyebrow registry-eyebrow')],
+                        [
+                          h.span([
+                            h.Class('eyebrow-halftone'),
+                            h.AriaHidden(true),
+                          ]),
+                          'Public registry',
+                        ],
+                      ),
                       h.h2([h.Id('campaign-list-title')], ['Campaign ledger']),
                     ],
                   ),
