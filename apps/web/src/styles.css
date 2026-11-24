@@ -548,7 +548,7 @@ textarea::placeholder {
 
 input:focus-visible,
 textarea:focus-visible {
-  border-color: var(--orange);
+  border-color: var(--orange-strong);
 }
 
 input[aria-invalid='true'],
@@ -760,6 +760,7 @@ textarea:disabled {
 .funding-progress-fill {
   height: 100%;
   background: var(--orange);
+  box-shadow: inset -1px 0 0 var(--ink);
   transform-origin: left center;
 }
 
