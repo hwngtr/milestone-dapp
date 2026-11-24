@@ -4,18 +4,24 @@ Foldkit, Effect, and viem client for the Milestone escrow-crowdfunding contracts
 
 ## Local development
 
-Run these commands from the repository root:
+Start Anvil in a dedicated terminal:
+
+```bash
+make anvil
+```
+
+In a second terminal, run:
 
 ```bash
 make web-install
 cp apps/web/.env.example apps/web/.env
-make anvil
 make deploy-local
 make web-dev
 ```
 
 Set `VITE_FACTORY_ADDRESS` and `VITE_DEPLOYMENT_BLOCK` to the values printed by `make deploy-local`.
-The defaults target Anvil at `http://127.0.0.1:8545` on chain `31337`.
+The defaults target Anvil at `http://127.0.0.1:8545` on chain `31337`. If the client cannot reach the
+network, confirm that the `make anvil` terminal is still running.
 
 ## Configuration
 

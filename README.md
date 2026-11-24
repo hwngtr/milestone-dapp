@@ -48,6 +48,14 @@ The client uses Foldkit 0.171.0, Effect 4.1.5, and viem 2.58.6. One root Model o
 campaign reads, forms, and transaction feedback. `ChainService` is the only provider port.
 `src/adapters/viem.ts` is the only module that imports viem.
 
+Start Anvil in a dedicated terminal:
+
+```bash
+make anvil
+```
+
+In a second terminal, run:
+
 ```bash
 make web-install
 cp apps/web/.env.example apps/web/.env
@@ -56,7 +64,8 @@ make web-dev
 ```
 
 Set `VITE_FACTORY_ADDRESS` and `VITE_DEPLOYMENT_BLOCK` to the values printed by the deployment.
-The local defaults use Anvil at `http://127.0.0.1:8545` on chain `31337`.
+The local defaults use Anvil at `http://127.0.0.1:8545` on chain `31337`. If the client reports that
+it cannot reach the network, confirm that the `make anvil` terminal is still running.
 
 For Sepolia, set `VITE_RPC_URL` to an Alchemy endpoint, `VITE_CHAIN_ID=11155111`, and the deployed
 factory address and block. A browser-visible Alchemy key is not secret. Restrict it to the app
