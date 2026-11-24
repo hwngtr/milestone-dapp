@@ -264,6 +264,7 @@ export const Model = Schema.Struct({
   contributionInput: Schema.String,
   maybeContributionError: Schema.Option(FormError),
   evidenceInput: Schema.String,
+  maybeEvidenceError: Schema.Option(FormError),
   transaction: TransactionState,
   maybeFactoryInfo: Schema.Option(FactoryInfo),
 })

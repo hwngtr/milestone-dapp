@@ -1,0 +1,221 @@
+import { Option, Schema } from 'effect'
+import { modifyFields } from 'foldkit/struct'
+
+import type { AppConfig } from './config'
+import { init } from './main'
+import {
+  Address,
+  CampaignDetail,
+  CampaignDetailState,
+  CampaignListState,
+  CampaignStatus,
+  CampaignSummary,
+  EvidenceHash,
+  FactoryInfo,
+  Milestone,
+  MilestoneStatus,
+  type Model,
+  TransactionHash,
+  TransactionIntent,
+  TransactionState,
+  WalletSnapshot,
+  WalletState,
+} from './model'
+
+const decodeAddress = Schema.decodeUnknownSync(Address)
+const decodeEvidenceHash = Schema.decodeUnknownSync(EvidenceHash)
+const decodeTransactionHash = Schema.decodeUnknownSync(TransactionHash)
+
+const testConfig: AppConfig = {
+  rpcUrl: 'http://127.0.0.1:8545',
+  chainId: 31337,
+  factoryAddress: decodeAddress('0x1111111111111111111111111111111111111111'),
+  deploymentBlock: 0n,
+  networkName: 'Anvil',
+}
+
+const factoryInfo = FactoryInfo.make({
+  creationDeposit: 100_000_000_000_000_000n,
+  chainTimestamp: 1_700_000_000n,
+})
+
+const campaignSummary = CampaignSummary.make({
+  address: decodeAddress('0x4444444444444444444444444444444444444444'),
+  title: 'Neighborhood tool library',
+  creator: decodeAddress('0x2222222222222222222222222222222222222222'),
+  goal: 10_000_000_000_000_000_000n,
+  deadline: factoryInfo.chainTimestamp + 604_800n,
+  creationDeposit: factoryInfo.creationDeposit,
+  deploymentBlock: 0n,
+})
+
+const fundingDetail = CampaignDetail.make({
+  summary: campaignSummary,
+  storedStatus: CampaignStatus.Funding(),
+  totalRaised: 4_000_000_000_000_000_000n,
+  challengeWindow: 432_000n,
+  lockedDeposit: factoryInfo.creationDeposit,
+  donorContribution: 1_000_000_000_000_000_000n,
+  creatorWithdrawableAmount: 0n,
+  chainTimestamp: factoryInfo.chainTimestamp,
+  milestones: [
+    Milestone.make({
+      id: 0,
+      amount: 4_000_000_000_000_000_000n,
+      status: MilestoneStatus.Pending(),
+      deliveredAt: 0n,
+      windowEndsAt: 0n,
+      objectionWeight: 0n,
+      quorum: 3_000_000_000_000_000_001n,
+      maybeEvidenceHash: Option.none(),
+      donorObjected: false,
+    }),
+    Milestone.make({
+      id: 1,
+      amount: 3_000_000_000_000_000_000n,
+      status: MilestoneStatus.Pending(),
+      deliveredAt: 0n,
+      windowEndsAt: 0n,
+      objectionWeight: 0n,
+      quorum: 3_000_000_000_000_000_001n,
+      maybeEvidenceHash: Option.none(),
+      donorObjected: false,
+    }),
+    Milestone.make({
+      id: 2,
+      amount: 3_000_000_000_000_000_000n,
+      status: MilestoneStatus.Pending(),
+      deliveredAt: 0n,
+      windowEndsAt: 0n,
+      objectionWeight: 0n,
+      quorum: 3_000_000_000_000_000_001n,
+      maybeEvidenceHash: Option.none(),
+      donorObjected: false,
+    }),
+  ],
+})
+
+const activeDetail = CampaignDetail.make({
+  summary: campaignSummary,
+  storedStatus: CampaignStatus.Active(),
+  totalRaised: campaignSummary.goal,
+  challengeWindow: 432_000n,
+  lockedDeposit: factoryInfo.creationDeposit,
+  donorContribution: 1_000_000_000_000_000_000n,
+  creatorWithdrawableAmount: 0n,
+  chainTimestamp: factoryInfo.chainTimestamp,
+  milestones: [
+    Milestone.make({
+      id: 0,
+      amount: 4_000_000_000_000_000_000n,
+      status: MilestoneStatus.Pending(),
+      deliveredAt: 0n,
+      windowEndsAt: 0n,
+      objectionWeight: 0n,
+      quorum: 5_000_000_000_000_000_001n,
+      maybeEvidenceHash: Option.none(),
+      donorObjected: false,
+    }),
+    Milestone.make({
+      id: 1,
+      amount: 3_000_000_000_000_000_000n,
+      status: MilestoneStatus.ChallengeWindow(),
+      deliveredAt: factoryInfo.chainTimestamp - 500_000n,
+      windowEndsAt: factoryInfo.chainTimestamp - 68_000n,
+      objectionWeight: 1_000_000_000_000_000_000n,
+      quorum: 5_000_000_000_000_000_001n,
+      maybeEvidenceHash: Option.some(
+        decodeEvidenceHash(`0x${'ab'.repeat(32)}`),
+      ),
+      donorObjected: false,
+    }),
+    Milestone.make({
+      id: 2,
+      amount: 3_000_000_000_000_000_000n,
+      status: MilestoneStatus.Pending(),
+      deliveredAt: 0n,
+      windowEndsAt: 0n,
+      objectionWeight: 0n,
+      quorum: 5_000_000_000_000_000_001n,
+      maybeEvidenceHash: Option.none(),
+      donorObjected: false,
+    }),
+  ],
+})
+
+const failedDetail = CampaignDetail.make({
+  summary: campaignSummary,
+  storedStatus: CampaignStatus.Failed(),
+  totalRaised: 4_000_000_000_000_000_000n,
+  challengeWindow: 432_000n,
+  lockedDeposit: factoryInfo.creationDeposit,
+  donorContribution: 1_000_000_000_000_000_000n,
+  creatorWithdrawableAmount: 0n,
+  chainTimestamp: campaignSummary.deadline,
+  milestones: fundingDetail.milestones,
+})
+
+const donorSnapshot = WalletSnapshot.make({
+  account: decodeAddress('0x3333333333333333333333333333333333333333'),
+  chainId: testConfig.chainId,
+})
+
+const initialModel = init(testConfig).model
+const connectedModel: Model = modifyFields(initialModel, {
+  wallet: () => WalletState.Connected(donorSnapshot),
+  maybeFactoryInfo: () => Option.some(factoryInfo),
+  campaigns: () => CampaignListState.Ready({ campaigns: [campaignSummary] }),
+})
+
+const fundingModel: Model = modifyFields(connectedModel, {
+  maybeSelectedAddress: () => Option.some(campaignSummary.address),
+  campaignDetail: () => CampaignDetailState.Ready({ detail: fundingDetail }),
+})
+
+const creatorModel: Model = modifyFields(connectedModel, {
+  wallet: () =>
+    WalletState.Connected({
+      account: campaignSummary.creator,
+      chainId: testConfig.chainId,
+    }),
+  maybeSelectedAddress: () => Option.some(campaignSummary.address),
+  campaignDetail: () => CampaignDetailState.Ready({ detail: activeDetail }),
+})
+
+const failedModel: Model = modifyFields(connectedModel, {
+  maybeSelectedAddress: () => Option.some(campaignSummary.address),
+  campaignDetail: () => CampaignDetailState.Ready({ detail: failedDetail }),
+})
+
+const pendingIntent = TransactionIntent.Contribute({
+  campaign: campaignSummary.address,
+  amount: 1_000_000_000_000_000_000n,
+})
+
+const pendingModel: Model = modifyFields(fundingModel, {
+  transaction: () =>
+    TransactionState.Pending({
+      intent: pendingIntent,
+      hash: decodeTransactionHash(`0x${'cd'.repeat(32)}`),
+    }),
+})
+
+/** Shared domain values for Story and Scene tests of the real application. */
+export const testData = {
+  config: testConfig,
+  factoryInfo,
+  campaignSummary,
+  fundingDetail,
+  activeDetail,
+  failedDetail,
+  donorSnapshot,
+  evidenceHash: decodeEvidenceHash(`0x${'ab'.repeat(32)}`),
+  transactionHash: decodeTransactionHash(`0x${'cd'.repeat(32)}`),
+  pendingIntent,
+  initialModel,
+  connectedModel,
+  fundingModel,
+  creatorModel,
+  failedModel,
+  pendingModel,
+}

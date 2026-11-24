@@ -1,57 +1,272 @@
-import { click, expect, given, role, scene, text } from 'foldkit/scene'
+import { Option } from 'effect'
+import {
+  Command,
+  all,
+  click,
+  expect,
+  first,
+  given,
+  label,
+  role,
+  scene,
+  selector,
+  text,
+  type,
+} from 'foldkit/scene'
+import { modifyFields } from 'foldkit/struct'
 import { describe, test } from 'vitest'
 
-import { type Model, update, view } from './main'
+import {
+  ConnectWallet,
+  LoadCampaignDetail,
+  SubmitTransaction,
+  SwitchNetwork,
+  WaitForReceipt,
+} from './commands'
+import { update, view } from './main'
+import { Message } from './message'
+import {
+  type ActionError,
+  CampaignDetailState,
+  CampaignListState,
+  TransactionIntent,
+  WalletState,
+} from './model'
+import { testData } from './test-fixtures'
 
-const initialModel: Model = { count: 0 }
+const rejection: ActionError = {
+  operation: 'submit transaction',
+  code: 'USER_REJECTED',
+  message: 'The wallet rejected the request.',
+  retryable: true,
+}
 
-describe('view', () => {
-  test('renders the initial count and three buttons', () => {
+describe('application view', () => {
+  test('renders the ledger shell, wallet action, and creation form', () => {
     scene(
       { update, view },
-      given(initialModel),
-      expect(text('0')).toExist(),
-      expect(role('button', { name: '+' })).toExist(),
-      expect(role('button', { name: '-' })).toExist(),
-      expect(role('button', { name: 'Reset' })).toExist(),
+      given(testData.initialModel),
+      expect(text('MILESTONE')).toExist(),
+      expect(role('button', { name: 'Connect wallet' })).toExist(),
+      expect(label('Title')).toExist(),
+      expect(label('Goal in ETH')).toExist(),
+      expect(text('Campaign ledger')).toExist(),
     )
   })
 
-  test('clicking + increments the displayed count', () => {
+  test('connects a wallet through the rendered control', () => {
     scene(
       { update, view },
-      given(initialModel),
-      click(role('button', { name: '+' })),
-      expect(text('1')).toExist(),
-      click(role('button', { name: '+' })),
-      expect(text('2')).toExist(),
+      given(testData.initialModel),
+      click(role('button', { name: 'Connect wallet' })),
+      expect(text('Connecting wallet…')).toExist(),
+      Command.resolve(
+        ConnectWallet,
+        Message.CompletedConnectWallet({ snapshot: testData.donorSnapshot }),
+      ),
+      expect(text('Connected')).toExist(),
     )
   })
 
-  test('clicking - decrements the displayed count', () => {
+  test('shows the wrong-network state and switches networks', () => {
     scene(
       { update, view },
-      given({ count: 3 }),
-      click(role('button', { name: '-' })),
-      expect(text('2')).toExist(),
+      given(
+        modifyFields(testData.connectedModel, {
+          wallet: () =>
+            WalletState.WrongNetwork({
+              account: testData.donorSnapshot.account,
+              chainId: 1,
+              expectedChainId: testData.config.chainId,
+            }),
+        }),
+      ),
+      expect(text('Wrong network 1')).toExist(),
+      expect(role('button', { name: 'Switch network' })).toExist(),
+      click(role('button', { name: 'Switch network' })),
+      Command.resolve(
+        SwitchNetwork,
+        Message.CompletedSwitchNetwork({ snapshot: testData.donorSnapshot }),
+      ),
+      expect(text('Connected')).toExist(),
     )
   })
 
-  test('clicking - past zero produces a negative count', () => {
+  test('opens a campaign and loads its detail', () => {
     scene(
       { update, view },
-      given(initialModel),
-      click(role('button', { name: '-' })),
-      expect(text('-1')).toExist(),
+      given(testData.connectedModel),
+      click(
+        role('button', {
+          name: 'Open campaign Neighborhood tool library',
+        }),
+      ),
+      Command.resolve(
+        LoadCampaignDetail,
+        Message.CompletedLoadCampaignDetail({
+          address: testData.campaignSummary.address,
+          detail: testData.fundingDetail,
+        }),
+      ),
+      expect(text('Neighborhood tool library')).toExist(),
+      expect(label('Contribution in ETH')).toExist(),
+      expect(text('Milestone ledger')).toExist(),
     )
   })
 
-  test('Reset returns the count to zero', () => {
+  test('submits a contribution and shows pending then failed feedback', () => {
     scene(
       { update, view },
-      given({ count: 42 }),
-      click(role('button', { name: 'Reset' })),
-      expect(text('0')).toExist(),
+      given(testData.fundingModel),
+      type(label('Contribution in ETH'), '1'),
+      click(role('button', { name: 'Contribute' })),
+      expect(text('Signing')).toExist(),
+      Command.resolve(
+        SubmitTransaction,
+        Message.CompletedSubmitTransaction({
+          intent: testData.pendingIntent,
+          hash: testData.transactionHash,
+        }),
+      ),
+      expect(text('Pending')).toExist(),
+      Command.resolve(
+        WaitForReceipt,
+        Message.FailedWaitForReceipt({
+          intent: testData.pendingIntent,
+          error: rejection,
+        }),
+      ),
+      expect(text('Failed')).toExist(),
+    )
+  })
+
+  test('disables contribution while a transaction is pending', () => {
+    scene(
+      { update, view },
+      given(testData.pendingModel),
+      expect(role('button', { name: 'Contribute' })).toBeDisabled(),
+      expect(text('Pending')).toExist(),
+    )
+  })
+
+  test('delivers a milestone with an evidence hash', () => {
+    scene(
+      { update, view },
+      given(testData.creatorModel),
+      type(label('Evidence hash for milestone 1'), testData.evidenceHash),
+      click(first(all.role('button', { name: 'Deliver with evidence hash' }))),
+      expect(text('Signing')).toExist(),
+      Command.resolve(
+        SubmitTransaction,
+        Message.FailedSubmitTransaction({
+          intent: TransactionIntent.Deliver({
+            campaign: testData.campaignSummary.address,
+            milestoneId: 0,
+            evidenceHash: testData.evidenceHash,
+          }),
+          error: rejection,
+        }),
+      ),
+      expect(text('Wallet rejected')).toExist(),
+    )
+  })
+
+  test('offers release after the challenge window closes', () => {
+    scene(
+      { update, view },
+      given(testData.creatorModel),
+      expect(role('button', { name: 'Release' })).toExist(),
+      click(role('button', { name: 'Release' })),
+      Command.resolve(
+        SubmitTransaction,
+        Message.FailedSubmitTransaction({
+          intent: TransactionIntent.Release({
+            campaign: testData.campaignSummary.address,
+            milestoneId: 1,
+          }),
+          error: rejection,
+        }),
+      ),
+    )
+  })
+
+  test('offers a refund on a failed campaign', () => {
+    scene(
+      { update, view },
+      given(testData.failedModel),
+      expect(role('button', { name: 'Claim refund' })).toExist(),
+      click(role('button', { name: 'Claim refund' })),
+      Command.resolve(
+        SubmitTransaction,
+        Message.FailedSubmitTransaction({
+          intent: TransactionIntent.ClaimRefund({
+            campaign: testData.campaignSummary.address,
+          }),
+          error: rejection,
+        }),
+      ),
+    )
+  })
+
+  test('renders empty and error ledger states', () => {
+    scene(
+      { update, view },
+      given(
+        modifyFields(testData.connectedModel, {
+          campaigns: () => CampaignListState.Ready({ campaigns: [] }),
+        }),
+      ),
+      expect(text('The ledger is empty.')).toExist(),
+    )
+
+    scene(
+      { update, view },
+      given(
+        modifyFields(testData.initialModel, {
+          campaigns: () =>
+            CampaignListState.Failed({
+              error: {
+                operation: 'list campaigns',
+                code: 'RPC_UNAVAILABLE',
+                message: 'The campaign RPC is unavailable.',
+                retryable: true,
+              },
+            }),
+        }),
+      ),
+      expect(text('The campaign RPC is unavailable.')).toExist(),
+      expect(role('button', { name: 'Retry campaign read' })).toExist(),
+    )
+  })
+
+  test('renders a selected-campaign read failure with a way back', () => {
+    scene(
+      { update, view },
+      given(
+        modifyFields(testData.connectedModel, {
+          maybeSelectedAddress: () =>
+            Option.some(testData.campaignSummary.address),
+          campaignDetail: () =>
+            CampaignDetailState.Failed({
+              error: {
+                operation: 'read campaign detail',
+                code: 'INVALID_RESPONSE',
+                message: 'The campaign detail could not be verified.',
+                retryable: false,
+              },
+            }),
+        }),
+      ),
+      expect(text('The campaign detail could not be verified.')).toExist(),
+      expect(role('button', { name: 'Back to ledger' })).toExist(),
+    )
+  })
+
+  test('keeps the contribution form addressable by a stable selector', () => {
+    scene(
+      { update, view },
+      given(testData.fundingModel),
+      expect(selector('.contribution-form')).toExist(),
     )
   })
 })
