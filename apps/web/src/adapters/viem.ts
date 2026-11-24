@@ -382,6 +382,41 @@ const summaryFromCreatedLog = (
   })
 
 /**
+ * Validates an RPC receipt against the transaction hash requested by the app.
+ * @param requestedHash Hash returned by the wallet before receipt polling.
+ * @param receipt Receipt fields returned by viem.
+ */
+export const parseTransactionReceipt = (
+  requestedHash: typeof TransactionHash.Type,
+  receipt: {
+    readonly transactionHash: unknown
+    readonly status: 'success' | 'reverted'
+    readonly blockNumber: bigint
+  },
+): Effect.Effect<TransactionReceipt, ActionError> => {
+  const maybeHash = decodeTransactionHash(receipt.transactionHash)
+  if (
+    Option.isNone(maybeHash) ||
+    maybeHash.value.toLowerCase() !== requestedHash.toLowerCase()
+  ) {
+    return Effect.fail(invalidResponse('wait for transaction receipt'))
+  }
+  return receipt.status === 'success'
+    ? Effect.succeed(
+        TransactionReceipt.Confirmed({
+          hash: maybeHash.value,
+          blockNumber: receipt.blockNumber,
+        }),
+      )
+    : Effect.succeed(
+        TransactionReceipt.Reverted({
+          hash: maybeHash.value,
+          blockNumber: receipt.blockNumber,
+        }),
+      )
+}
+
+/**
  * Builds the viem implementation of the chain port.
  * @param config Validated network configuration.
  */
@@ -780,23 +815,7 @@ export const makeChainService = (config: AppConfig): ChainService => {
           ? receiptPending('wait for transaction receipt')
           : mapActionError('wait for transaction receipt', cause, 'rpc'),
     }).pipe(
-      Effect.flatMap(receipt => {
-        const maybeHash = decodeTransactionHash(receipt.transactionHash)
-        if (Option.isNone(maybeHash)) {
-          return Effect.fail(invalidResponse('wait for transaction receipt'))
-        }
-        const result =
-          receipt.status === 'success'
-            ? TransactionReceipt.Confirmed({
-                hash: maybeHash.value,
-                blockNumber: receipt.blockNumber,
-              })
-            : TransactionReceipt.Reverted({
-                hash: maybeHash.value,
-                blockNumber: receipt.blockNumber,
-              })
-        return Effect.succeed(result)
-      }),
+      Effect.flatMap(receipt => parseTransactionReceipt(hash, receipt)),
     )
 
   return {

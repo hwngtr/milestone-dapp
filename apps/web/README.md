@@ -50,6 +50,6 @@ make web-test
 make web-build
 ```
 
-Story tests drive the reducer. Scene tests drive the rendered controls. The current web suite has 51
-tests: 21 Story, 20 Scene, 4 configuration, and 6 error-mapping tests. The project defers D1, R2,
+Story tests drive the reducer. Scene tests drive the rendered controls. The current web suite has 56
+tests: 21 Story, 20 Scene, 5 configuration, 6 error-mapping, and 4 receipt-boundary tests. The project defers D1, R2,
 webhooks, and a Cloudflare Worker. The client reads the configured RPC directly.

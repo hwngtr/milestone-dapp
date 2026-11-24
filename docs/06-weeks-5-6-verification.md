@@ -24,11 +24,12 @@ The browser pass used a local EIP-1193 provider backed by unlocked Anvil account
 | `forge snapshot --check` | Passed |
 | `pnpm --dir apps/web typecheck` | Passed |
 | `pnpm --dir apps/web lint` | Passed |
-| `pnpm --dir apps/web test` | 52 passed |
+| `pnpm --dir apps/web test` | 56 passed |
 | `pnpm --dir apps/web build` | Passed |
 | `git diff --check` | Passed |
 
-The web suite contains 21 Story tests, 20 Scene tests, 5 configuration tests, and 6 error-mapping tests.
+The web suite contains 21 Story tests, 20 Scene tests, 5 configuration tests, 6 error-mapping tests,
+and 4 receipt-boundary tests.
 
 ## Browser lifecycle
 
