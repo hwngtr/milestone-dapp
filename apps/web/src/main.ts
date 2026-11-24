@@ -24,6 +24,7 @@ import {
   isWriteLocked,
   parseContributionAmount,
   parseEvidenceHash,
+  sameAddress,
   validateCreateForm,
   walletAccount,
   walletStateFromSnapshot,
@@ -483,7 +484,7 @@ export const update = (model: Model, message: Message) =>
           const maybeAccount = connectedWriteAccount(model)
           if (
             Option.isNone(maybeAccount) ||
-            maybeAccount.value !== detail.summary.creator
+            !sameAddress(maybeAccount.value, detail.summary.creator)
           ) {
             return {
               model: setEvidenceDraftError(

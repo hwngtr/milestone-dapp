@@ -9,6 +9,7 @@ import {
   formatEth,
   formatTimestamp,
   isWriteLocked,
+  sameAddress,
   shortAddress,
   walletAccount,
   walletCanWrite,
@@ -560,7 +561,7 @@ const milestoneCard = (
   const maybeAccount = walletAccount(model)
   const isCreator = Option.match(maybeAccount, {
     onNone: () => false,
-    onSome: account => account === detail.summary.creator,
+    onSome: account => sameAddress(account, detail.summary.creator),
   })
   const showDeliver =
     isCreator &&
@@ -777,7 +778,7 @@ const campaignActions = (
   const maybeAccount = walletAccount(model)
   const isCreator = Option.match(maybeAccount, {
     onNone: () => false,
-    onSome: account => account === detail.summary.creator,
+    onSome: account => sameAddress(account, detail.summary.creator),
   })
   const contributionErrorText = errorText(
     model.maybeContributionError,

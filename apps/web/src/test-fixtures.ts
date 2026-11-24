@@ -48,7 +48,7 @@ const factoryInfo = FactoryInfo.make({
 const campaignSummary = CampaignSummary.make({
   address: decodeAddress('0x4444444444444444444444444444444444444444'),
   title: 'Neighborhood tool library',
-  creator: decodeAddress('0x2222222222222222222222222222222222222222'),
+  creator: decodeAddress('0x5FbDB2315678afecb367f032d93F642f64180aa3'),
   goal: 10_000_000_000_000_000_000n,
   deadline: factoryInfo.chainTimestamp + 604_800n,
   creationDeposit: factoryInfo.creationDeposit,
@@ -188,7 +188,7 @@ const donorSnapshot = WalletSnapshot.make({
 })
 
 const creatorSnapshot = WalletSnapshot.make({
-  account: campaignSummary.creator,
+  account: decodeAddress(campaignSummary.creator.toLowerCase()),
   chainId: testConfig.chainId,
 })
 

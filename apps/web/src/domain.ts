@@ -333,6 +333,16 @@ export const canRelease = (
   detail.chainTimestamp >= milestone.windowEndsAt
 
 /**
+ * Compares Ethereum addresses without depending on letter casing.
+ * @param left First address.
+ * @param right Second address.
+ */
+export const sameAddress = (
+  left: CampaignAddress,
+  right: CampaignAddress,
+): boolean => left.toLowerCase() === right.toLowerCase()
+
+/**
  * Reports whether the active transaction blocks another write.
  * @param transaction Current transaction feedback state.
  */
