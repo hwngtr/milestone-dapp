@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="112" height="112" viewBox="0 0 112 112">
+  <defs>
+    <pattern id="orange-halftone" width="14" height="14" patternUnits="userSpaceOnUse">
+      <circle cx="3.5" cy="3.5" r="2.35" fill="#ef5b2a" fill-opacity=".64"/>
+      <circle cx="10.5" cy="10.5" r="1.55" fill="#ef5b2a" fill-opacity=".48"/>
+    </pattern>
+  </defs>
+  <rect width="112" height="112" fill="url(#orange-halftone)"/>
+</svg>

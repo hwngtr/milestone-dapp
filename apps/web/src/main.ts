@@ -716,13 +716,20 @@ export const view = (model: Model, h: HtmlBuilder<Message>): Document => ({
   body: h.div(
     [h.Class('app-shell')],
     [
+      h.div(
+        [h.Class('registration-strip'), h.AriaHidden(true)],
+        [
+          h.span([h.Class('registration-mark')]),
+          h.span([h.Class('registration-mark')]),
+        ],
+      ),
       mastheadView(model, h),
       h.main(
         [h.Class('page-main')],
         [transactionFeedbackView(model, h), applicationView(model, h)],
       ),
       h.footer(
-        [h.Class('site-footer')],
+        [h.Class('site-footer print-reveal reveal-5')],
         [
           h.p(
             [],

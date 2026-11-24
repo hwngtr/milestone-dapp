@@ -331,12 +331,19 @@ const ledgerLayout = (model: Model, h: HtmlBuilder<Message>): Html =>
     [h.Class('ledger-layout')],
     [
       h.section(
-        [h.Class('ledger-intro'), h.AriaLabelledBy('ledger-title')],
+        [
+          h.Class('ledger-intro print-reveal reveal-2'),
+          h.AriaLabelledBy('ledger-title'),
+        ],
         [
           h.div(
-            [],
+            [h.Class('intro-copy-block')],
             [
               h.p([h.Class('eyebrow')], ['Escrow, not custody']),
+              h.span(
+                [h.Class('proof-stamp'), h.AriaHidden(true)],
+                [h.span([], ['Proof']), h.span([], ['01'])],
+              ),
               h.h2([h.Id('ledger-title')], ['Fund work. Release proof.']),
               h.p(
                 [h.Class('intro-copy')],
@@ -396,7 +403,10 @@ const ledgerLayout = (model: Model, h: HtmlBuilder<Message>): Html =>
         [h.Class('ledger-grid')],
         [
           h.section(
-            [h.Class('ledger-panel'), h.AriaLabelledBy('campaign-list-title')],
+            [
+              h.Class('ledger-panel print-reveal reveal-3'),
+              h.AriaLabelledBy('campaign-list-title'),
+            ],
             [
               h.div(
                 [h.Class('section-heading ledger-heading')],
@@ -427,7 +437,7 @@ const ledgerLayout = (model: Model, h: HtmlBuilder<Message>): Html =>
           ),
           h.aside(
             [
-              h.Class('create-panel'),
+              h.Class('create-panel print-reveal reveal-4'),
               h.AriaLabelledBy('create-campaign-title'),
             ],
             [createCampaignForm(model, h)],
@@ -455,7 +465,7 @@ const progressBar = (
     [
       h.div([
         h.Class('funding-progress-fill'),
-        h.Style({ width: `${percent}%` }),
+        h.Style({ transform: `scaleX(${percent / 100})` }),
       ]),
     ],
   )
@@ -465,7 +475,7 @@ const detailHero = (detail: CampaignDetail, h: HtmlBuilder<Message>): Html => {
   const status = campaignStatusCopy(effectiveCampaignStatus(detail))
   const deadlinePassed = detail.chainTimestamp >= detail.summary.deadline
   return h.section(
-    [h.Class('detail-hero')],
+    [h.Class('detail-hero print-reveal reveal-2')],
     [
       h.div(
         [h.Class('detail-title-block')],
@@ -735,7 +745,10 @@ const milestoneList = (
   h: HtmlBuilder<Message>,
 ): Html =>
   h.section(
-    [h.Class('milestones-panel'), h.AriaLabelledBy('milestones-title')],
+    [
+      h.Class('milestones-panel print-reveal reveal-3'),
+      h.AriaLabelledBy('milestones-title'),
+    ],
     [
       h.div(
         [h.Class('section-heading')],
@@ -795,7 +808,7 @@ const campaignActions = (
   const canWithdraw = isCreator && detail.creatorWithdrawableAmount > 0n
 
   return h.aside(
-    [h.Class('campaign-actions')],
+    [h.Class('campaign-actions print-reveal reveal-4')],
     [
       h.div(
         [h.Class('section-heading')],
