@@ -1,0 +1,829 @@
+import {
+  Effect,
+  Array as EffectArray,
+  Layer,
+  Option,
+  Schema,
+  Stream,
+} from 'effect'
+import {
+  type EIP1193Provider,
+  type Hash,
+  type ParseEventLogsReturnType,
+  type PublicClient,
+  createPublicClient,
+  createWalletClient,
+  custom,
+  defineChain,
+  http,
+  parseAbi,
+  parseAbiItem,
+  parseEventLogs,
+} from 'viem'
+
+import { campaignAbi, factoryAbi } from '../abi'
+import { ChainService } from '../chain'
+import type { AppConfig } from '../config'
+import { campaignStatusFromNumber, milestoneStatusFromNumber } from '../domain'
+import {
+  type ActionError,
+  Address,
+  CampaignDetail,
+  CampaignSummary,
+  EvidenceHash,
+  FactoryInfo,
+  Milestone,
+  TransactionHash,
+  TransactionIntent,
+  TransactionReceipt,
+  WalletEvent,
+  WalletSnapshot,
+} from '../model'
+
+const campaignContractAbi = parseAbi(campaignAbi)
+const factoryContractAbi = parseAbi(factoryAbi)
+const milestoneDeliveredEvent = parseAbiItem(
+  'event MilestoneDelivered(uint8 indexed milestoneId, bytes32 evidenceHash, uint64 windowEndsAt)',
+)
+
+const ProviderSchema = Schema.declare(
+  (input: unknown): input is EIP1193Provider =>
+    typeof input === 'object' &&
+    input !== null &&
+    'request' in input &&
+    typeof input.request === 'function' &&
+    'on' in input &&
+    typeof input.on === 'function' &&
+    'removeListener' in input &&
+    typeof input.removeListener === 'function',
+)
+
+const ErrorShape = Schema.Struct({
+  code: Schema.optional(Schema.Union([Schema.Number, Schema.String])),
+  message: Schema.optional(Schema.String),
+})
+
+const decodeProvider = Schema.decodeUnknownOption(ProviderSchema)
+const decodeErrorShape = Schema.decodeUnknownOption(ErrorShape)
+const decodeAddress = Schema.decodeUnknownOption(Address)
+const decodeEvidenceHash = Schema.decodeUnknownOption(EvidenceHash)
+const decodeTransactionHash = Schema.decodeUnknownOption(TransactionHash)
+const decodeAccounts = Schema.decodeUnknownOption(Schema.Array(Address))
+const ChainIdHex = Schema.String.check(Schema.isPattern(/^0x[0-9a-fA-F]+$/))
+const decodeChainIdHex = Schema.decodeUnknownOption(ChainIdHex)
+
+const invalidResponse = (operation: string): ActionError => ({
+  operation,
+  code: 'INVALID_RESPONSE',
+  message: `${operation} returned data the application could not verify. Refresh the page and check the network configuration.`,
+  retryable: false,
+})
+
+const walletUnavailable = (operation: string): ActionError => ({
+  operation,
+  code: 'WALLET_UNAVAILABLE',
+  message: `${operation} could not start because no EIP-1193 wallet was found. Install MetaMask or enable its provider, then retry.`,
+  retryable: true,
+})
+
+const walletRequired = (operation: string): ActionError => ({
+  operation,
+  code: 'WALLET_REQUIRED',
+  message: `${operation} requires a connected wallet. Connect MetaMask, then retry.`,
+  retryable: true,
+})
+
+const wrongNetwork = (operation: string): ActionError => ({
+  operation,
+  code: 'WRONG_NETWORK',
+  message: `${operation} requires the configured network. Switch networks in MetaMask, then retry.`,
+  retryable: true,
+})
+
+const userRejected = (operation: string): ActionError => ({
+  operation,
+  code: 'USER_REJECTED',
+  message: `${operation} was rejected in MetaMask. No receipt was created. Retry when you are ready.`,
+  retryable: true,
+})
+
+const rpcUnavailable = (operation: string): ActionError => ({
+  operation,
+  code: 'RPC_UNAVAILABLE',
+  message: `${operation} could not reach the network. Check the RPC URL and connection, then retry.`,
+  retryable: true,
+})
+
+const contractRejected = (operation: string): ActionError => ({
+  operation,
+  code: 'CONTRACT_REJECTED',
+  message: `${operation} was rejected by the campaign rules. Refresh the campaign and correct the request before retrying.`,
+  retryable: false,
+})
+
+const networkSwitchFailed = (operation: string): ActionError => ({
+  operation,
+  code: 'NETWORK_SWITCH_FAILED',
+  message: `${operation} could not switch MetaMask to the configured network. Select the network manually, then retry.`,
+  retryable: true,
+})
+
+const receiptPending = (operation: string): ActionError => ({
+  operation,
+  code: 'RECEIPT_PENDING',
+  message: `${operation} has no receipt yet. Check the transaction hash before retrying so you do not send it twice.`,
+  retryable: false,
+})
+
+const errorInfo = (cause: unknown) =>
+  Option.match(decodeErrorShape(cause), {
+    onNone: () =>
+      Option.none<{
+        readonly code: number | string
+        readonly message: string
+      }>(),
+    onSome: info =>
+      Option.some({
+        code: info.code ?? '',
+        message: info.message ?? '',
+      }),
+  })
+
+const isUserRejection = (cause: unknown): boolean =>
+  Option.match(errorInfo(cause), {
+    onNone: () => false,
+    onSome: info =>
+      info.code === 4001 ||
+      info.code === '4001' ||
+      /user rejected|user denied|denied transaction/i.test(info.message),
+  })
+
+const isMissingNetwork = (cause: unknown): boolean =>
+  Option.match(errorInfo(cause), {
+    onNone: () => false,
+    onSome: info => info.code === 4902 || info.code === '4902',
+  })
+
+const mapFailure = (operation: string, cause: unknown): ActionError => {
+  if (isUserRejection(cause)) {
+    return userRejected(operation)
+  }
+  const message = Option.match(errorInfo(cause), {
+    onNone: () => '',
+    onSome: info => info.message,
+  })
+  return /revert|execution reverted|contract error/i.test(message)
+    ? contractRejected(operation)
+    : rpcUnavailable(operation)
+}
+
+const errorMessage = (cause: unknown): string =>
+  Option.match(errorInfo(cause), {
+    onNone: () => '',
+    onSome: info => info.message,
+  })
+
+const rpcEffect = <A>(
+  operation: string,
+  run: () => Promise<A>,
+): Effect.Effect<A, ActionError> =>
+  Effect.tryPromise({
+    try: run,
+    catch: cause => mapFailure(operation, cause),
+  })
+
+const parseChainId = (input: unknown): Option.Option<number> =>
+  Option.flatMap(decodeChainIdHex(input), value => {
+    const chainId = Number(BigInt(value))
+    return Number.isSafeInteger(chainId) && chainId > 0
+      ? Option.some(chainId)
+      : Option.none()
+  })
+
+const requireProvider = (
+  operation: string,
+): Effect.Effect<EIP1193Provider, ActionError> =>
+  Effect.sync((): unknown => Reflect.get(window, 'ethereum')).pipe(
+    Effect.flatMap(injected => Effect.succeed(decodeProvider(injected))),
+    Effect.flatMap(maybeProvider =>
+      Option.match(maybeProvider, {
+        onNone: () => Effect.fail(walletUnavailable(operation)),
+        onSome: provider => Effect.succeed(provider),
+      }),
+    ),
+  )
+
+const snapshotFromProvider = (
+  provider: EIP1193Provider,
+): Effect.Effect<Option.Option<WalletSnapshot>, ActionError> =>
+  Effect.gen(function* () {
+    const accounts = yield* rpcEffect('read wallet accounts', () =>
+      provider.request({ method: 'eth_accounts' }),
+    )
+    const maybeAccounts = decodeAccounts(accounts)
+    if (
+      Option.isNone(maybeAccounts) ||
+      EffectArray.isReadonlyArrayEmpty(maybeAccounts.value)
+    ) {
+      return Option.none()
+    }
+    const maybeAccount = EffectArray.head(maybeAccounts.value)
+    const chainIdValue = yield* rpcEffect('read wallet chain', () =>
+      provider.request({ method: 'eth_chainId' }),
+    )
+    const maybeChainId = parseChainId(chainIdValue)
+    if (Option.isNone(maybeAccount) || Option.isNone(maybeChainId)) {
+      return yield* Effect.fail(invalidResponse('read wallet snapshot'))
+    }
+    return Option.some(
+      WalletSnapshot.make({
+        account: maybeAccount.value,
+        chainId: maybeChainId.value,
+      }),
+    )
+  })
+
+const walletEventStream = (
+  provider: EIP1193Provider,
+): Stream.Stream<WalletEvent> =>
+  Stream.unwrap(
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        const listeners = new Set<(event: WalletEvent) => void>()
+        const emitChange = () => {
+          const event = WalletEvent.Changed()
+          listeners.forEach(listener => listener(event))
+        }
+        provider.on('accountsChanged', emitChange)
+        provider.on('chainChanged', emitChange)
+        provider.on('disconnect', emitChange)
+        return { emitChange, listeners }
+      }),
+      ({ emitChange, listeners }) =>
+        Effect.sync(() => {
+          listeners.clear()
+          provider.removeListener('accountsChanged', emitChange)
+          provider.removeListener('chainChanged', emitChange)
+          provider.removeListener('disconnect', emitChange)
+        }),
+    ).pipe(
+      Effect.map(({ listeners }) =>
+        Stream.fromEventListener<WalletEvent>(
+          {
+            addEventListener: (_event, listener) => {
+              listeners.add(listener)
+            },
+            removeEventListener: (_event, listener) => {
+              listeners.delete(listener)
+            },
+          },
+          'wallet-change',
+        ),
+      ),
+    ),
+  )
+
+const connectedSnapshot = (
+  operation: string,
+): Effect.Effect<WalletSnapshot, ActionError> =>
+  Effect.gen(function* () {
+    const maybeSnapshot = yield* snapshotFromProvider(
+      yield* requireProvider(operation),
+    )
+    return yield* Option.match(maybeSnapshot, {
+      onNone: () => Effect.fail(walletRequired(operation)),
+      onSome: snapshot => Effect.succeed(snapshot),
+    })
+  })
+
+const summaryFromCreatedLog = (
+  event: ParseEventLogsReturnType<
+    typeof factoryContractAbi,
+    'CampaignCreated',
+    true
+  >[number],
+): Option.Option<CampaignSummary> =>
+  Option.gen(function* () {
+    const address = yield* decodeAddress(event.args.campaign)
+    const creator = yield* decodeAddress(event.args.creator)
+    return CampaignSummary.make({
+      address,
+      title: event.args.title,
+      creator,
+      goal: event.args.goal,
+      deadline: event.args.deadline,
+      creationDeposit: event.args.creationDeposit,
+      deploymentBlock: event.blockNumber,
+    })
+  })
+
+/**
+ * Builds the viem implementation of the chain port.
+ * @param config Validated network configuration.
+ */
+export const makeChainService = (config: AppConfig): ChainService => {
+  const chain = defineChain({
+    id: config.chainId,
+    name: config.networkName,
+    nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+    rpcUrls: { default: { http: [config.rpcUrl] } },
+  })
+  const publicClient: PublicClient = createPublicClient({
+    chain,
+    transport: http(config.rpcUrl),
+  })
+
+  const listCampaigns: ChainService['listCampaigns'] = Effect.gen(function* () {
+    const logs = yield* rpcEffect('list campaigns', () =>
+      publicClient.getLogs({
+        address: config.factoryAddress,
+        fromBlock: config.deploymentBlock,
+        toBlock: 'latest',
+      }),
+    )
+    const events = yield* Effect.try({
+      try: () =>
+        parseEventLogs({
+          abi: factoryContractAbi,
+          logs,
+          eventName: 'CampaignCreated',
+          strict: true,
+        }),
+      catch: () => invalidResponse('list campaigns'),
+    })
+    return yield* Option.all(events.map(summaryFromCreatedLog)).pipe(
+      Option.match({
+        onNone: () => Effect.fail(invalidResponse('list campaigns')),
+        onSome: campaigns => Effect.succeed(campaigns),
+      }),
+    )
+  })
+
+  const getCampaignDetail: ChainService['getCampaignDetail'] = (
+    campaign,
+    maybeAccount,
+  ) =>
+    Effect.gen(function* () {
+      const summaries = yield* listCampaigns
+      const maybeSummary = EffectArray.findFirst(
+        summaries,
+        summary => summary.address === campaign,
+      )
+      if (Option.isNone(maybeSummary)) {
+        return yield* Effect.fail(invalidResponse('read campaign detail'))
+      }
+
+      const block = yield* rpcEffect('read latest campaign block', () =>
+        publicClient.getBlock({ blockTag: 'latest' }),
+      )
+      const reads = yield* Effect.all({
+        status: rpcEffect('read campaign status', () =>
+          publicClient.readContract({
+            address: campaign,
+            abi: campaignContractAbi,
+            functionName: 'status',
+            blockNumber: block.number,
+          }),
+        ),
+        goal: rpcEffect('read campaign goal', () =>
+          publicClient.readContract({
+            address: campaign,
+            abi: campaignContractAbi,
+            functionName: 'goal',
+            blockNumber: block.number,
+          }),
+        ),
+        deadline: rpcEffect('read campaign deadline', () =>
+          publicClient.readContract({
+            address: campaign,
+            abi: campaignContractAbi,
+            functionName: 'deadline',
+            blockNumber: block.number,
+          }),
+        ),
+        challengeWindow: rpcEffect('read challenge window', () =>
+          publicClient.readContract({
+            address: campaign,
+            abi: campaignContractAbi,
+            functionName: 'challengeWindow',
+            blockNumber: block.number,
+          }),
+        ),
+        lockedDeposit: rpcEffect('read locked deposit', () =>
+          publicClient.readContract({
+            address: campaign,
+            abi: campaignContractAbi,
+            functionName: 'lockedDeposit',
+            blockNumber: block.number,
+          }),
+        ),
+        totalRaised: rpcEffect('read total raised', () =>
+          publicClient.readContract({
+            address: campaign,
+            abi: campaignContractAbi,
+            functionName: 'totalRaised',
+            blockNumber: block.number,
+          }),
+        ),
+        creatorValue: rpcEffect('read campaign creator', () =>
+          publicClient.readContract({
+            address: campaign,
+            abi: campaignContractAbi,
+            functionName: 'creator',
+            blockNumber: block.number,
+          }),
+        ),
+        milestoneCount: rpcEffect('read milestone count', () =>
+          publicClient.readContract({
+            address: campaign,
+            abi: campaignContractAbi,
+            functionName: 'milestoneCount',
+            blockNumber: block.number,
+          }),
+        ),
+        creatorWithdrawableAmount: rpcEffect('read creator credit', () =>
+          publicClient.readContract({
+            address: campaign,
+            abi: campaignContractAbi,
+            functionName: 'creatorWithdrawableAmount',
+            blockNumber: block.number,
+          }),
+        ),
+      })
+      const {
+        status,
+        goal,
+        deadline,
+        challengeWindow,
+        lockedDeposit,
+        totalRaised,
+        creatorValue,
+        milestoneCount,
+        creatorWithdrawableAmount,
+      } = reads
+
+      const maybeStatus = campaignStatusFromNumber(status)
+      const maybeCreator = decodeAddress(creatorValue)
+      if (Option.isNone(maybeStatus) || Option.isNone(maybeCreator)) {
+        return yield* Effect.fail(invalidResponse('read campaign detail'))
+      }
+
+      const deliveryLogs = yield* rpcEffect(
+        'read milestone delivery logs',
+        () =>
+          publicClient.getLogs({
+            address: campaign,
+            event: milestoneDeliveredEvent,
+            fromBlock: config.deploymentBlock,
+            toBlock: block.number,
+          }),
+      )
+      const deliveries = yield* Effect.try({
+        try: () =>
+          parseEventLogs({
+            abi: campaignContractAbi,
+            logs: deliveryLogs,
+            eventName: 'MilestoneDelivered',
+            strict: true,
+          }),
+        catch: () => invalidResponse('read milestone delivery logs'),
+      })
+
+      const donorContribution = yield* Option.match(maybeAccount, {
+        onNone: () => Effect.succeed(0n),
+        onSome: account =>
+          rpcEffect('read donor contribution', () =>
+            publicClient.readContract({
+              address: campaign,
+              abi: campaignContractAbi,
+              functionName: 'contributionOf',
+              args: [account],
+              blockNumber: block.number,
+            }),
+          ),
+      })
+
+      const milestones = yield* Effect.forEach(
+        EffectArray.makeBy(milestoneCount, index => index),
+        milestoneId =>
+          Effect.gen(function* () {
+            const view = yield* rpcEffect('read milestone view', () =>
+              publicClient.readContract({
+                address: campaign,
+                abi: campaignContractAbi,
+                functionName: 'milestoneView',
+                args: [milestoneId],
+                blockNumber: block.number,
+              }),
+            )
+            const [
+              amount,
+              deliveredAt,
+              windowEndsAt,
+              objectionWeight,
+              quorum,
+              statusValue,
+            ] = view
+            const maybeMilestoneStatus = milestoneStatusFromNumber(statusValue)
+            const maybeDelivery = EffectArray.findFirst(
+              deliveries,
+              event => event.args.milestoneId === milestoneId,
+            )
+            const maybeEvidenceHash = Option.flatMap(maybeDelivery, event =>
+              decodeEvidenceHash(event.args.evidenceHash),
+            )
+            const donorObjected = yield* Option.match(maybeAccount, {
+              onNone: () => Effect.succeed(false),
+              onSome: account =>
+                rpcEffect('read donor objection', () =>
+                  publicClient.readContract({
+                    address: campaign,
+                    abi: campaignContractAbi,
+                    functionName: 'hasObjected',
+                    args: [milestoneId, account],
+                    blockNumber: block.number,
+                  }),
+                ),
+            })
+            if (Option.isNone(maybeMilestoneStatus)) {
+              return yield* Effect.fail(invalidResponse('read milestone view'))
+            }
+            return Milestone.make({
+              id: milestoneId,
+              amount,
+              status: maybeMilestoneStatus.value,
+              deliveredAt: BigInt(deliveredAt),
+              windowEndsAt,
+              objectionWeight,
+              quorum,
+              maybeEvidenceHash,
+              donorObjected,
+            })
+          }),
+      )
+
+      return CampaignDetail.make({
+        summary: CampaignSummary.make({
+          address: maybeSummary.value.address,
+          title: maybeSummary.value.title,
+          creator: maybeCreator.value,
+          goal,
+          deadline,
+          creationDeposit: maybeSummary.value.creationDeposit,
+          deploymentBlock: maybeSummary.value.deploymentBlock,
+        }),
+        storedStatus: maybeStatus.value,
+        totalRaised,
+        challengeWindow: BigInt(challengeWindow),
+        lockedDeposit,
+        donorContribution,
+        creatorWithdrawableAmount,
+        chainTimestamp: block.timestamp,
+        milestones,
+      })
+    })
+
+  const getFactoryInfo: ChainService['getFactoryInfo'] = Effect.gen(
+    function* () {
+      const { creationDeposit, block } = yield* Effect.all({
+        creationDeposit: rpcEffect('read factory deposit', () =>
+          publicClient.readContract({
+            address: config.factoryAddress,
+            abi: factoryContractAbi,
+            functionName: 'creationDeposit',
+          }),
+        ),
+        block: rpcEffect('read latest chain time', () =>
+          publicClient.getBlock({ blockTag: 'latest' }),
+        ),
+      })
+      return FactoryInfo.make({
+        creationDeposit,
+        chainTimestamp: block.timestamp,
+      })
+    },
+  )
+
+  const submitTransaction: ChainService['submitTransaction'] = intent =>
+    Effect.gen(function* () {
+      const snapshot = yield* connectedSnapshot('submit transaction')
+      if (snapshot.chainId !== config.chainId) {
+        return yield* Effect.fail(wrongNetwork('submit transaction'))
+      }
+      const provider = yield* requireProvider('submit transaction')
+      const wallet = createWalletClient({
+        account: snapshot.account,
+        chain,
+        transport: custom(provider),
+      })
+      const creationDeposit = yield* rpcEffect('read factory deposit', () =>
+        publicClient.readContract({
+          address: config.factoryAddress,
+          abi: factoryContractAbi,
+          functionName: 'creationDeposit',
+        }),
+      )
+      const submitWrite = (): Promise<Hash> =>
+        TransactionIntent.match(intent, {
+          CreateCampaign: ({
+            title,
+            goal,
+            deadline,
+            challengeWindow,
+            milestoneAmounts,
+          }) =>
+            wallet.writeContract({
+              address: config.factoryAddress,
+              abi: factoryContractAbi,
+              functionName: 'createCampaign',
+              args: [
+                title,
+                '',
+                goal,
+                deadline,
+                milestoneAmounts,
+                Number(challengeWindow),
+              ],
+              value: creationDeposit,
+            }),
+          Contribute: ({ campaign, amount }) =>
+            wallet.writeContract({
+              address: campaign,
+              abi: campaignContractAbi,
+              functionName: 'contribute',
+              value: amount,
+            }),
+          Deliver: ({ campaign, milestoneId, evidenceHash }) =>
+            wallet.writeContract({
+              address: campaign,
+              abi: campaignContractAbi,
+              functionName: 'deliver',
+              args: [milestoneId, evidenceHash],
+            }),
+          Object: ({ campaign, milestoneId }) =>
+            wallet.writeContract({
+              address: campaign,
+              abi: campaignContractAbi,
+              functionName: 'object',
+              args: [milestoneId],
+            }),
+          Release: ({ campaign, milestoneId }) =>
+            wallet.writeContract({
+              address: campaign,
+              abi: campaignContractAbi,
+              functionName: 'release',
+              args: [milestoneId],
+            }),
+          Finalize: ({ campaign }) =>
+            wallet.writeContract({
+              address: campaign,
+              abi: campaignContractAbi,
+              functionName: 'finalizeOutcome',
+            }),
+          ClaimRefund: ({ campaign }) =>
+            wallet.writeContract({
+              address: campaign,
+              abi: campaignContractAbi,
+              functionName: 'claimRefund',
+            }),
+          Withdraw: ({ campaign }) =>
+            wallet.writeContract({
+              address: campaign,
+              abi: campaignContractAbi,
+              functionName: 'withdraw',
+            }),
+        })
+      const hash = yield* rpcEffect('submit transaction', submitWrite)
+      return yield* Option.match(decodeTransactionHash(hash), {
+        onNone: () => Effect.fail(invalidResponse('submit transaction')),
+        onSome: value => Effect.succeed(value),
+      })
+    })
+
+  const waitForReceipt: ChainService['waitForReceipt'] = hash =>
+    Effect.tryPromise({
+      try: () =>
+        publicClient.waitForTransactionReceipt({
+          hash,
+          pollingInterval: 2_000,
+          timeout: 300_000,
+        }),
+      catch: (cause: unknown): ActionError =>
+        /timed out|timeout|not found/i.test(errorMessage(cause))
+          ? receiptPending('wait for transaction receipt')
+          : mapFailure('wait for transaction receipt', cause),
+    }).pipe(
+      Effect.flatMap(receipt => {
+        const maybeHash = decodeTransactionHash(receipt.transactionHash)
+        if (Option.isNone(maybeHash)) {
+          return Effect.fail(invalidResponse('wait for transaction receipt'))
+        }
+        const result =
+          receipt.status === 'success'
+            ? TransactionReceipt.Confirmed({
+                hash: maybeHash.value,
+                blockNumber: receipt.blockNumber,
+              })
+            : TransactionReceipt.Reverted({
+                hash: maybeHash.value,
+                blockNumber: receipt.blockNumber,
+              })
+        return Effect.succeed(result)
+      }),
+    )
+
+  return {
+    readWallet: Effect.sync((): unknown =>
+      Reflect.get(window, 'ethereum'),
+    ).pipe(
+      Effect.map(decodeProvider),
+      Effect.flatMap(maybeProvider =>
+        Option.match(maybeProvider, {
+          onNone: () => Effect.succeed(Option.none()),
+          onSome: snapshotFromProvider,
+        }),
+      ),
+    ),
+    connectWallet: Effect.gen(function* () {
+      const provider = yield* requireProvider('connect MetaMask')
+      yield* rpcEffect('connect MetaMask', () =>
+        provider.request({ method: 'eth_requestAccounts' }),
+      )
+      const maybeSnapshot = yield* snapshotFromProvider(provider)
+      return yield* Option.match(maybeSnapshot, {
+        onNone: () => Effect.fail(walletRequired('connect MetaMask')),
+        onSome: snapshot => Effect.succeed(snapshot),
+      })
+    }),
+    switchNetwork: Effect.gen(function* () {
+      const provider = yield* requireProvider('switch MetaMask network')
+      const chainIdHex = `0x${config.chainId.toString(16)}`
+      yield* rpcEffect('switch MetaMask network', async () => {
+        try {
+          await provider.request({
+            method: 'wallet_switchEthereumChain',
+            params: [{ chainId: chainIdHex }],
+          })
+        } catch (cause) {
+          if (!isMissingNetwork(cause)) {
+            throw cause
+          }
+          await provider.request({
+            method: 'wallet_addEthereumChain',
+            params: [
+              {
+                chainId: chainIdHex,
+                chainName: config.networkName,
+                nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+                rpcUrls: [config.rpcUrl],
+              },
+            ],
+          })
+          await provider.request({
+            method: 'wallet_switchEthereumChain',
+            params: [{ chainId: chainIdHex }],
+          })
+        }
+      }).pipe(
+        Effect.catch(error =>
+          error.code === 'RPC_UNAVAILABLE'
+            ? Effect.fail(networkSwitchFailed('switch MetaMask network'))
+            : Effect.fail(error),
+        ),
+      )
+      const maybeSnapshot = yield* snapshotFromProvider(provider)
+      return yield* Option.match(maybeSnapshot, {
+        onNone: () => Effect.fail(walletRequired('switch MetaMask network')),
+        onSome: snapshot => Effect.succeed(snapshot),
+      })
+    }),
+    walletEvents: Effect.sync((): unknown =>
+      Reflect.get(window, 'ethereum'),
+    ).pipe(
+      Effect.flatMap((injected: unknown) =>
+        Effect.succeed(decodeProvider(injected)),
+      ),
+      Effect.map(maybeProvider =>
+        Option.match(maybeProvider, {
+          onNone: () => Stream.empty,
+          onSome: walletEventStream,
+        }),
+      ),
+      Stream.unwrap,
+    ),
+    getFactoryInfo,
+    listCampaigns,
+    getCampaignDetail,
+    submitTransaction,
+    waitForReceipt,
+  }
+}
+
+/**
+ * Builds the app-wide Effect layer for the viem chain adapter.
+ * @param config Validated network configuration.
+ */
+export const chainServiceLayer = (
+  config: AppConfig,
+): Layer.Layer<ChainService> =>
+  Layer.succeed(ChainService, makeChainService(config))

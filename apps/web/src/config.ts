@@ -1,0 +1,75 @@
+import { Data, Effect, Schema } from 'effect'
+
+import { Address } from './model'
+
+const HttpsUrl = Schema.String.pipe(
+  Schema.refine((value: string): value is string => {
+    try {
+      const url = new URL(value)
+      return url.protocol === 'http:' || url.protocol === 'https:'
+    } catch {
+      return false
+    }
+  }),
+)
+
+const ChainId = Schema.Number.pipe(
+  Schema.refine(
+    (value: number): value is number =>
+      Number.isSafeInteger(value) && value > 0,
+  ),
+)
+
+const DeploymentBlock = Schema.BigIntFromString.check(
+  Schema.isGreaterThanOrEqualToBigInt(0n),
+)
+
+const FactoryAddress = Address.check(Schema.isPattern(/^(?!0x0{40}$)/))
+
+const NetworkName = Schema.String.pipe(
+  Schema.refine((value: string): value is string => value.trim().length > 0),
+)
+
+/** Parsed Vite environment values consumed by the chain adapter. */
+export const AppConfig = Schema.Struct({
+  rpcUrl: HttpsUrl,
+  chainId: ChainId,
+  factoryAddress: FactoryAddress,
+  deploymentBlock: DeploymentBlock,
+  networkName: NetworkName,
+})
+/** Validated application configuration. The RPC URL stays outside the Model. */
+export type AppConfig = typeof AppConfig.Type
+
+/** Configuration parsing failure with a corrective action. */
+export class ConfigError extends Data.TaggedError('ConfigError')<{
+  readonly operation: 'parse VITE configuration'
+  readonly reason: 'invalid or missing VITE environment value'
+  readonly message: string
+}> {}
+
+const decodeConfig = Schema.decodeUnknownEffect(AppConfig)
+
+/**
+ * Parses an unknown environment record into validated configuration.
+ * @param input Raw environment values from the Vite boundary.
+ */
+export const parseConfig = (
+  input: unknown,
+): Effect.Effect<AppConfig, ConfigError> =>
+  decodeConfig(input).pipe(
+    Effect.mapError(
+      () =>
+        new ConfigError({
+          operation: 'parse VITE configuration',
+          reason: 'invalid or missing VITE environment value',
+          message:
+            'The application could not read its network configuration. Copy .env.example to .env, set all VITE values, and restart the dev server.',
+        }),
+    ),
+  )
+
+/** Reads import.meta.env once and validates it at the configuration boundary. */
+export const loadConfig: Effect.Effect<AppConfig, ConfigError> = Effect.suspend(
+  () => parseConfig(import.meta.env),
+)
