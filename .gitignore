@@ -19,4 +19,6 @@ apps/web/dist/
 apps/web/.env
 apps/web/.env.local
 .audit/
-scripts/
+scripts/*
+!scripts/e2e-local.cjs
+.anvil-state.json

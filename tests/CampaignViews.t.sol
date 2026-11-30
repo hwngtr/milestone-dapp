@@ -184,15 +184,11 @@ contract CampaignViewsTest is Test {
         _activate();
         _release(0);
         assertEq(campaign.creatorWithdrawableAmount(), 4 ether);
-
-        vm.prank(creator);
-        campaign.withdraw();
-        assertEq(campaign.creatorWithdrawableAmount(), 0);
-
         _release(1);
+        assertEq(campaign.creatorWithdrawableAmount(), 7 ether);
         _release(2);
         assertEq(uint8(campaign.status()), uint8(ICampaign.Status.Completed));
-        assertEq(campaign.creatorWithdrawableAmount(), 6.01 ether);
+        assertEq(campaign.creatorWithdrawableAmount(), 10.01 ether);
         assertEq(campaign.lockedDeposit(), 0);
 
         vm.prank(creator);

@@ -99,8 +99,10 @@ Funding -> Active -> challenge window -> Released     (window expires without qu
 ```
 
 A veto never freezes funds. The quorum's power is deliberately blunt: it rejects the milestone
-and cancels the campaign, and every donor withdraws their exact contribution. No key ever moves
-donor funds except back to donors, so the thesis holds in the worst case, not only the happy one.
+and cancels the campaign, and every donor withdraws their exact contribution. Creator credit
+stays in escrow until `Completed`; this keeps the full-refund promise solvent even when a later
+milestone is vetoed after an earlier release. No key ever moves donor funds except back to
+donors, so the thesis holds in the worst case, not only the happy one.
 The quorum rule is fixed, not a per-campaign knob: a veto needs a majority of the money, strictly
 more than half of `totalRaised` (`totalRaised / 2 + 1`). Because a single donor's weight is
 capped by their contribution, no minority whale can cancel alone; the only donor who can veto
@@ -129,9 +131,10 @@ the deployment block, reads campaign and milestone views at one latest block, an
 receipts. The root Model stores the latest block timestamp. Deadline and challenge-window status
 use that timestamp, not browser time.
 
-The write path is UI Message, Effect Command, `ChainService`, viem wallet client, injected
-EIP-1193 provider, RPC node, then contract. The wallet signs locally. The client never handles a
-private key. A successful write reaches `Confirmed` only after viem returns a successful receipt.
+The write path is UI Message, Effect Command, `ChainService`, viem wallet client, RPC node, then
+contract. The browser wallet signs locally through an injected EIP-1193 provider. A local MetaMask
+profile can import disposable Anvil test accounts on chain 31337. The application does not store
+those keys. A successful write reaches `Confirmed` only after viem returns a successful receipt.
 
 The UI refreshes the ledger, factory time, and selected campaign after a receipt. It does not use a
 websocket. A focused campaign refreshes on a four-second timer. Wallet events request a fresh

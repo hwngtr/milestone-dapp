@@ -24,6 +24,7 @@ export const ActionError = Schema.Struct({
   code: Schema.Literals([
     'WALLET_UNAVAILABLE',
     'WALLET_REQUIRED',
+    'WALLET_ACCOUNT_CHANGED',
     'USER_REJECTED',
     'WRONG_NETWORK',
     'NETWORK_SWITCH_FAILED',
@@ -40,6 +41,16 @@ export const ActionError = Schema.Struct({
 })
 /** Safe wallet or RPC failure shown to the user. */
 export type ActionError = typeof ActionError.Type
+
+/** Stable clipboard failure with corrective action for the user. */
+export const CopyError = Schema.Struct({
+  operation: Schema.Literals(['copy value to clipboard']),
+  code: Schema.Literals(['CLIPBOARD_UNAVAILABLE', 'CLIPBOARD_WRITE_FAILED']),
+  message: Schema.String,
+  retryable: Schema.Boolean,
+})
+/** Typed clipboard failure shown beside the requested value. */
+export type CopyError = typeof CopyError.Type
 
 /** Account and chain snapshot read from the injected wallet. */
 export const WalletSnapshot = Schema.Struct({
@@ -128,6 +139,16 @@ export const CampaignDetail = Schema.Struct({
 /** Chain-backed campaign detail with the timestamp used for status derivation. */
 export type CampaignDetail = typeof CampaignDetail.Type
 
+/** Campaign list row with lifecycle and funding read at one chain block. */
+export const CampaignListing = Schema.Struct({
+  summary: CampaignSummary,
+  storedStatus: CampaignStatus,
+  totalRaised: Schema.BigIntFromString,
+  chainTimestamp: Schema.BigIntFromString,
+})
+/** Ledger row data used to derive status and funding progress. */
+export type CampaignListing = typeof CampaignListing.Type
+
 /** Factory deposit and chain time loaded before campaign creation. */
 export const FactoryInfo = Schema.Struct({
   creationDeposit: Schema.BigIntFromString,
@@ -162,12 +183,18 @@ export const EvidenceDraft = Schema.Struct({
 /** Root-owned evidence draft keyed by milestone ID. */
 export type EvidenceDraft = typeof EvidenceDraft.Type
 
+/** Unit for the campaign creation challenge-window input. */
+export const ChallengeWindowUnit = Schema.Literals(['days', 'minutes'])
+/** Selected challenge-window input unit. */
+export type ChallengeWindowUnit = typeof ChallengeWindowUnit.Type
+
 /** Editable campaign creation form. */
 export const CreateForm = Schema.Struct({
   title: Schema.String,
   goalEth: Schema.String,
   deadline: Schema.String,
   challengeWindowDays: Schema.String,
+  challengeWindowUnit: ChallengeWindowUnit,
   milestoneAmountsEth: Schema.String,
   maybeError: Schema.Option(FormError),
 })
@@ -217,7 +244,7 @@ export type TransactionReceipt = typeof TransactionReceipt.Type
 /** Transaction feedback states owned by the root Model. */
 export const TransactionState = defineTaggedUnion({
   Idle: {},
-  Signing: { intent: TransactionIntent },
+  Signing: { intent: TransactionIntent, expectedAccount: Address },
   Pending: { intent: TransactionIntent, hash: TransactionHash },
   ReceiptUnknown: {
     intent: TransactionIntent,
@@ -251,7 +278,7 @@ export type WalletEvent = typeof WalletEvent.Type
 export const CampaignListState = defineTaggedUnion({
   Idle: {},
   Loading: {},
-  Ready: { campaigns: Schema.Array(CampaignSummary) },
+  Ready: { campaigns: Schema.Array(CampaignListing) },
   Failed: { error: ActionError },
 })
 /** Discriminated campaign list load state. */
@@ -267,6 +294,44 @@ export const CampaignDetailState = defineTaggedUnion({
 /** Discriminated campaign detail load state. */
 export type CampaignDetailState = typeof CampaignDetailState.Type
 
+/** Active surface palette theme (`dark` Effect monochrome or `paper` Riso). */
+export const SurfaceTheme = Schema.Literals(['dark', 'paper'])
+/** Active surface palette theme. */
+export type SurfaceTheme = typeof SurfaceTheme.Type
+
+/** Motion preference (`auto` follows OS reduced-motion, `full` enables all motion, `reduced` keeps gentle fades). */
+export const MotionPreference = Schema.Literals(['auto', 'full', 'reduced'])
+/** User-selected motion preference. */
+export type MotionPreference = typeof MotionPreference.Type
+
+/** Step identifier in the animated Campaign.sol proof walkthrough. */
+export const ProofStepId = Schema.Literals([
+  'contribute',
+  'sync',
+  'deliver',
+  'object',
+  'release',
+  'payout',
+])
+/** Step identifier for the Solidity proof drawer. */
+export type ProofStepId = typeof ProofStepId.Type
+
+/** Copy result tied to one UI target. */
+export const CopyFeedback = defineTaggedUnion({
+  Succeeded: { targetId: Schema.String, label: Schema.String },
+  Failed: { targetId: Schema.String, label: Schema.String, error: CopyError },
+})
+/** Transient copy confirmation or corrective failure feedback. */
+export type CopyFeedback = typeof CopyFeedback.Type
+
+/** Editable plaintext evidence note used to derive a keccak256 hash. */
+export const EvidenceNoteDraft = Schema.Struct({
+  milestoneId: Schema.Number,
+  note: Schema.String,
+})
+/** Plaintext evidence note keyed by milestone ID. */
+export type EvidenceNoteDraft = typeof EvidenceNoteDraft.Type
+
 /** Root application Model encoded safely for Foldkit DevTools. */
 export const Model = Schema.Struct({
   networkName: Schema.String,
@@ -274,7 +339,9 @@ export const Model = Schema.Struct({
   factoryAddress: Address,
   deploymentBlock: Schema.BigIntFromString,
   wallet: WalletState,
+  walletRequestId: Schema.Number,
   campaigns: CampaignListState,
+  campaignRequestId: Schema.Number,
   maybeSelectedAddress: Schema.Option(Address),
   detailRequestId: Schema.Number,
   campaignDetail: CampaignDetailState,
@@ -283,7 +350,17 @@ export const Model = Schema.Struct({
   maybeContributionError: Schema.Option(FormError),
   evidenceDrafts: Schema.Array(EvidenceDraft),
   transaction: TransactionState,
+  transactionRequestId: Schema.Number,
   maybeFactoryInfo: Schema.Option(FactoryInfo),
+  theme: SurfaceTheme,
+  motion: MotionPreference,
+  audioEnabled: Schema.Boolean,
+  maybeFocusedCampaignIndex: Schema.Option(Schema.Number),
+  shortcutsOpen: Schema.Boolean,
+  proofDrawerOpen: Schema.Boolean,
+  proofStep: ProofStepId,
+  copyFeedback: Schema.Option(CopyFeedback),
+  evidenceNoteDrafts: Schema.Array(EvidenceNoteDraft),
 })
 /** Single mutable state owner for the Milestone web application. */
 export type Model = typeof Model.Type

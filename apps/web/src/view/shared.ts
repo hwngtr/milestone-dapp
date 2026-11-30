@@ -1,10 +1,19 @@
 import { Option } from 'effect'
 import type { Html, HtmlBuilder } from 'foldkit/html'
 
-import type { Message as MessageType } from '../message'
-import { type FormError, TransactionIntent } from '../model'
+import { MountHoldConfirm } from '../craft/tactile'
+import { formatEthCompact, quorumPercent } from '../domain'
+import { Message, type Message as MessageType } from '../message'
+import {
+  CopyFeedback,
+  type FormError,
+  type Milestone,
+  type Model,
+  TransactionIntent,
+} from '../model'
 
 type TransactionIntentValue = typeof TransactionIntent.Type
+type MilestoneValue = typeof Milestone.Type
 
 /** Converts a validated intent into a short user-facing action name. */
 export const transactionIntentCopy = (intent: TransactionIntentValue): string =>
@@ -50,3 +59,125 @@ export const actionButton = (
     ],
     [label],
   )
+
+/** Builds a copyable code pill with blur-dissolve confirmation feedback. */
+export const copyableCode = (
+  targetId: string,
+  fullValue: string,
+  displayValue: string,
+  label: string,
+  model: Model,
+  h: HtmlBuilder<MessageType>,
+): Html => {
+  const maybeFeedback = Option.filter(
+    model.copyFeedback,
+    feedback => feedback.targetId === targetId,
+  )
+  const isCopied = Option.match(maybeFeedback, {
+    onNone: () => false,
+    onSome: feedback =>
+      CopyFeedback.match(feedback, {
+        Succeeded: () => true,
+        Failed: () => false,
+      }),
+  })
+  const maybeCopyError = Option.flatMap(maybeFeedback, feedback =>
+    CopyFeedback.match(feedback, {
+      Succeeded: () => Option.none(),
+      Failed: ({ error }) => Option.some(error),
+    }),
+  )
+  const ariaLabel = Option.match(maybeCopyError, {
+    onNone: () => (isCopied ? `Copied ${label}` : `Copy ${label} ${fullValue}`),
+    onSome: error => `Copy failed for ${label}. ${error.message}`,
+  })
+  return h.button(
+    [
+      h.Class('copy-pill'),
+      h.Type('button'),
+      h.Title(`Copy ${label}: ${fullValue}`),
+      h.AriaLabel(ariaLabel),
+      h.OnClick(
+        Message.ClickedCopyValue({ targetId, value: fullValue, label }),
+      ),
+    ],
+    [
+      h.code([], [displayValue]),
+      isCopied
+        ? h.span(
+            [h.Class('copy-pill-badge'), h.AriaLive('polite')],
+            ['Copied ✓'],
+          )
+        : Option.match(maybeCopyError, {
+            onNone: () =>
+              h.span([h.Class('copy-pill-hint'), h.AriaHidden(true)], ['Copy']),
+            onSome: () =>
+              h.span(
+                [h.Class('copy-pill-badge'), h.AriaLive('polite')],
+                ['Copy failed. Select and copy manually.'],
+              ),
+          }),
+    ],
+  )
+}
+
+/** Builds a guarded destructive action button requiring a 1.2s pointer hold. */
+export const holdActionButton = (
+  label: string,
+  holdHint: string,
+  message: MessageType,
+  disabled: boolean,
+  h: HtmlBuilder<MessageType>,
+  variant = '',
+): Html =>
+  h.button(
+    [
+      h.Class(`action-button hold-button ${variant}`.trim()),
+      h.Type('button'),
+      h.Disabled(disabled),
+      h.AriaLabel(label),
+      h.Title(holdHint),
+      h.OnMount(MountHoldConfirm()),
+      h.OnClick(message),
+    ],
+    [
+      h.span([h.Class('hold-confirm-overlay'), h.AriaHidden(true)]),
+      h.span([h.Class('hold-label')], [label]),
+      h.span([h.Class('hold-hint'), h.AriaHidden(true)], ['Hold 1.2s']),
+    ],
+  )
+
+/** Renders the objection quorum bar and percentage caption for a ChallengeWindow milestone. */
+export const quorumMeterView = (
+  milestone: MilestoneValue,
+  h: HtmlBuilder<MessageType>,
+): Html => {
+  const percent = quorumPercent(milestone.objectionWeight, milestone.quorum)
+  return h.div(
+    [h.Class('quorum-meter')],
+    [
+      h.div(
+        [
+          h.Class('quorum-bar'),
+          h.Role('progressbar'),
+          h.AriaLabel('Objection quorum progress'),
+          h.AriaValuemin(0),
+          h.AriaValuemax(100),
+          h.AriaValuenow(percent),
+        ],
+        [
+          h.div([
+            h.Class('quorum-bar-fill'),
+            h.Style({ transform: `scaleX(${percent / 100})` }),
+          ]),
+        ],
+      ),
+      h.p(
+        [h.Class('quorum-caption')],
+        [
+          `${percent}% veto quorum · ${formatEthCompact(milestone.objectionWeight)} / ${formatEthCompact(milestone.quorum)} ETH`,
+        ],
+      ),
+    ],
+  )
+}

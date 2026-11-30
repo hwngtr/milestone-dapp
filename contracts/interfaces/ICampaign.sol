@@ -11,7 +11,7 @@ interface ICampaign {
         Failed,         // deadline passed, goal missed, refunds open forever
         Active,         // goal met, milestones in progress
         Canceled,       // objection quorum reached; milestone rejected, refunds open forever
-        Completed       // every milestone released and paid
+        Completed       // every milestone released, creator credit withdrawable
     }
 
     enum MilestoneStatus {
@@ -48,6 +48,7 @@ interface ICampaign {
     error ChallengeWindowClosed();
     error WrongStatus(Status current);
     error NothingToWithdraw();
+    error CampaignNotCompleted();
     error AlreadyInitialized();
     error TransferFailed();
     error ZeroAmount();
@@ -85,9 +86,9 @@ interface ICampaign {
     ///         nothing moves.
     function claimRefund() external;
 
-    /// @notice Pull accumulated creator credit: released milestone amounts plus the returned
-    ///         creation deposit. Pull-over-push: the contract never pushes ETH to the creator,
-    ///         so a hostile creator contract cannot re-enter anything.
+    /// @notice Pull accumulated creator credit after every milestone has released. Credit stays
+    ///         in escrow until completion so a later veto can still refund every donor in full.
+    ///         The creator initiates the transfer, so the contract pushes no unrequested payout.
     function withdraw() external;
 
     // ------------------------------------------------------------------ views

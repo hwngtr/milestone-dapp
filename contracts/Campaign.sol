@@ -184,12 +184,13 @@ contract Campaign is ICampaign {
         if (!ok) revert TransferFailed();
     }
 
-    /// @notice Pull accumulated creator credit: released milestone amounts plus the returned
-    ///         creation deposit. Pull-over-push: the contract never pushes ETH to the creator,
-    ///         so a hostile creator contract cannot re-enter anything (T2).
+    /// @notice Pull accumulated creator credit after every milestone has released. Credit stays
+    ///         in escrow until completion so a later veto can still refund every donor in full.
+    ///         The creator initiates the transfer, so the contract pushes no unrequested payout (T2).
     function withdraw() external onlyCreator {
         uint256 amount = creatorCredit - creatorWithdrawn;
         if (amount == 0) revert NothingToWithdraw();
+        if (status != ICampaign.Status.Completed) revert CampaignNotCompleted();
         creatorWithdrawn += amount;
         emit Withdrawn(msg.sender, amount);
         (bool ok,) = msg.sender.call{value: amount}("");

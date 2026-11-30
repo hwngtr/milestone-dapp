@@ -8,6 +8,7 @@ import {
   CampaignDetail,
   CampaignDetailState,
   CampaignListState,
+  CampaignListing,
   CampaignStatus,
   CampaignSummary,
   EvidenceHash,
@@ -182,6 +183,13 @@ const canceledDetail = modifyFields(activeDetail, {
     }),
 })
 
+const campaignListing = CampaignListing.make({
+  summary: campaignSummary,
+  storedStatus: fundingDetail.storedStatus,
+  totalRaised: fundingDetail.totalRaised,
+  chainTimestamp: fundingDetail.chainTimestamp,
+})
+
 const donorSnapshot = WalletSnapshot.make({
   account: decodeAddress('0x3333333333333333333333333333333333333333'),
   chainId: testConfig.chainId,
@@ -196,7 +204,7 @@ const initialModel = init(testConfig).model
 const connectedModel: Model = modifyFields(initialModel, {
   wallet: () => WalletState.Connected(donorSnapshot),
   maybeFactoryInfo: () => Option.some(factoryInfo),
-  campaigns: () => CampaignListState.Ready({ campaigns: [campaignSummary] }),
+  campaigns: () => CampaignListState.Ready({ campaigns: [campaignListing] }),
 })
 
 const fundingModel: Model = modifyFields(connectedModel, {
@@ -238,6 +246,7 @@ export const testData = {
   config: testConfig,
   factoryInfo,
   campaignSummary,
+  campaignListing,
   fundingDetail,
   activeDetail,
   failedDetail,

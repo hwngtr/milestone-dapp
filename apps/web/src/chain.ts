@@ -4,7 +4,8 @@ import {
   type ActionError,
   Address,
   type CampaignDetail,
-  type CampaignSummary,
+  type CampaignListing,
+  EvidenceHash,
   type FactoryInfo,
   TransactionHash,
   type TransactionIntent,
@@ -14,6 +15,7 @@ import {
 } from './model'
 
 type CampaignAddress = typeof Address.Type
+type DeliveryEvidenceHash = typeof EvidenceHash.Type
 type SubmittedTransactionHash = typeof TransactionHash.Type
 
 /** Application port for wallet, RPC, and contract operations. */
@@ -24,7 +26,7 @@ export interface ChainService {
   readonly walletEvents: Stream.Stream<WalletEvent>
   readonly getFactoryInfo: Effect.Effect<FactoryInfo, ActionError>
   readonly listCampaigns: Effect.Effect<
-    ReadonlyArray<CampaignSummary>,
+    ReadonlyArray<CampaignListing>,
     ActionError
   >
   readonly getCampaignDetail: (
@@ -33,10 +35,14 @@ export interface ChainService {
   ) => Effect.Effect<CampaignDetail, ActionError>
   readonly submitTransaction: (
     intent: TransactionIntent,
+    expectedAccount: CampaignAddress,
   ) => Effect.Effect<SubmittedTransactionHash, ActionError>
   readonly waitForReceipt: (
     hash: SubmittedTransactionHash,
   ) => Effect.Effect<TransactionReceipt, ActionError>
+  readonly hashEvidenceText: (
+    input: string,
+  ) => Effect.Effect<DeliveryEvidenceHash>
 }
 
 /** Effect service key for the single chain provider boundary. */

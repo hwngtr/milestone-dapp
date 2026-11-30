@@ -47,14 +47,16 @@ forge snapshot --check
 
 The baseline and result snapshots are both in the repo. The comparison script stays on the author's machine and is not part of this submission.
 
-## Current snapshot after Weeks 5-6
+## Current snapshot after the refund-solvency fix
 
-The additive campaign read views changed the contract bytecode layout. The current
-`.gas-snapshot` records 629,979 gas for `test_CompletionReturnsDepositToCreator`, 41 gas below the
-Week 4 result. `forge snapshot --check` passes at the delivered head. The historical comparison
-above remains unchanged.
+The additive campaign read views and the completion-only creator withdrawal check changed the
+contract bytecode layout. The current `.gas-snapshot` records 632,145 gas for
+`test_CompletionReturnsDepositToCreator`. The extra status read protects full donor refunds after
+an earlier milestone release. `forge snapshot --check` passes at the audited head. The historical
+comparison above remains unchanged.
 
-## Week 4 status
+## Current status
 
-The gas optimization pass is complete. The current Foundry suite has 47 tests across three suites.
-The assignment schedules public testnet deployment for Week 7.
+The gas optimization pass is complete. The current Foundry suite has 52 tests across five suites,
+four invariant checks, and a directed veto-after-release refund-solvency test. The assignment
+schedules public testnet deployment for Week 7.

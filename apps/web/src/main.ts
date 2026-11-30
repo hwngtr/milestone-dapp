@@ -1,30 +1,40 @@
-import { Array as EffectArray, Option } from 'effect'
+import { Array as EffectArray, Equal, Option } from 'effect'
 import type { Update } from 'foldkit'
 import type { Document, HtmlBuilder } from 'foldkit/html'
 import { modifyFields } from 'foldkit/struct'
 
 import { ChainService } from './chain'
 import {
+  ClearCopyAfterDelay,
   ConnectWallet,
+  CopyText,
+  HashEvidenceNote,
   LoadCampaignDetail,
   LoadCampaigns,
   LoadFactoryInfo,
+  PersistMotion,
+  PersistTheme,
   ReadWallet,
   SubmitTransaction,
   SwitchNetwork,
   WaitForReceipt,
 } from './commands'
 import type { AppConfig } from './config'
+import { MountShellEffects } from './craft/tactile'
 import {
   canObject,
   canRelease,
   contributionError,
   effectiveCampaignStatus,
   evidenceDraftFor,
+  evidenceNoteFor,
+  formatDeadlineInput,
   isWriteLocked,
   parseContributionAmount,
   parseEvidenceHash,
+  proofStepForDetail,
   sameAddress,
+  stepProofId,
   validateCreateForm,
   walletAccount,
   walletStateFromSnapshot,
@@ -35,9 +45,12 @@ import {
   type CampaignDetail,
   CampaignDetailState,
   CampaignListState,
+  CopyFeedback,
   CreateCampaignValidation,
+  type CreateForm,
   Model as DomainModel,
   EvidenceDraft,
+  EvidenceNoteDraft,
   FormError,
   type Milestone,
   TransactionIntent,
@@ -46,7 +59,12 @@ import {
   WalletState,
 } from './model'
 import { applicationView } from './view'
-import { mastheadView, transactionFeedbackView } from './view/shell'
+import { copyableCode } from './view/shared'
+import {
+  mastheadView,
+  shellOverlayNodes,
+  transactionFeedbackView,
+} from './view/shell'
 
 export const Model = DomainModel
 /** Root application state encoded for Foldkit DevTools. */
@@ -58,6 +76,16 @@ export type Message = typeof Message.Type
 
 type CampaignAddress = typeof Address.Type
 type UpdateReturn = Update.Return<Model, Message, ChainService>
+
+const EMPTY_CREATE_FORM: CreateForm = {
+  title: '',
+  goalEth: '',
+  deadline: '',
+  challengeWindowDays: '5',
+  challengeWindowUnit: 'days',
+  milestoneAmountsEth: '',
+  maybeError: Option.none(),
+}
 
 const connectedWriteAccount = (model: Model): Option.Option<CampaignAddress> =>
   WalletState.match(model.wallet, {
@@ -97,25 +125,42 @@ const startCampaignDetailLoad = (
   }
 }
 
-const refreshUpdate = (model: Model): UpdateReturn => {
-  const refreshingModel = modifyFields(model, {
-    campaigns: () => CampaignListState.Loading(),
-  })
-  return Option.match(refreshingModel.maybeSelectedAddress, {
-    onNone: () => ({
-      model: refreshingModel,
-      commands: [LoadCampaigns(), LoadFactoryInfo()],
+const startWalletRead = (model: Model): UpdateReturn => {
+  const requestId = model.walletRequestId + 1
+  return {
+    model: modifyFields(model, { walletRequestId: () => requestId }),
+    commands: [ReadWallet({ requestId })],
+  }
+}
+
+const startCampaignReads = (model: Model): UpdateReturn => {
+  const requestId = model.campaignRequestId + 1
+  return {
+    model: modifyFields(model, {
+      campaignRequestId: () => requestId,
+      campaigns: () => CampaignListState.Loading(),
     }),
+    commands: [LoadCampaigns({ requestId }), LoadFactoryInfo()],
+  }
+}
+
+const refreshUpdate = (model: Model, forceDetail = false): UpdateReturn => {
+  const campaignRead = startCampaignReads(model)
+  const detailInFlight = model.campaignDetail._tag === 'Loading'
+  return Option.match(campaignRead.model.maybeSelectedAddress, {
+    onNone: () => campaignRead,
     onSome: campaign => {
-      const detailLoad = startCampaignDetailLoad(refreshingModel, campaign)
-      return {
-        model: detailLoad.model,
-        commands: [
-          LoadCampaigns(),
-          LoadFactoryInfo(),
-          ...(detailLoad.commands ?? []),
-        ],
+      if (forceDetail || !detailInFlight) {
+        const detailLoad = startCampaignDetailLoad(campaignRead.model, campaign)
+        return {
+          model: detailLoad.model,
+          commands: [
+            ...(campaignRead.commands ?? []),
+            ...(detailLoad.commands ?? []),
+          ],
+        }
       }
+      return campaignRead
     },
   })
 }
@@ -172,24 +217,76 @@ const setEvidenceDraftError = (
     }),
   )
 
+const writeEvidenceNoteDraft = (
+  model: Model,
+  draft: EvidenceNoteDraft,
+): Model =>
+  modifyFields(model, {
+    evidenceNoteDrafts: drafts => {
+      const index = drafts.findIndex(
+        current => current.milestoneId === draft.milestoneId,
+      )
+      return index === -1
+        ? EffectArray.append(drafts, draft)
+        : drafts.map((current, draftIndex) =>
+            draftIndex === index ? draft : current,
+          )
+    },
+  })
+
+const closeCampaignDetail = (model: Model): Model =>
+  modifyFields(model, {
+    maybeSelectedAddress: () => Option.none(),
+    detailRequestId: id => id + 1,
+    campaignDetail: () => CampaignDetailState.Idle(),
+    contributionInput: () => '',
+    maybeContributionError: () => Option.none(),
+    evidenceDrafts: () => [],
+    evidenceNoteDrafts: () => [],
+  })
+
+const selectCampaign = (model: Model, address: CampaignAddress): UpdateReturn =>
+  startCampaignDetailLoad(
+    modifyFields(model, {
+      maybeSelectedAddress: () => Option.some(address),
+      campaignDetail: () => CampaignDetailState.Loading(),
+      contributionInput: () => '',
+      maybeContributionError: () => Option.none(),
+      evidenceDrafts: () => [],
+      evidenceNoteDrafts: () => [],
+    }),
+    address,
+  )
+
 const startTransaction = (
   model: Model,
   intent: TransactionIntent,
-): UpdateReturn => ({
-  model: modifyFields(model, {
-    transaction: () => TransactionState.Signing({ intent }),
-  }),
-  commands: [SubmitTransaction({ intent })],
-})
+): UpdateReturn => {
+  const maybeExpectedAccount = connectedWriteAccount(model)
+  if (isWriteLocked(model.transaction) || Option.isNone(maybeExpectedAccount)) {
+    return { model }
+  }
+  const expectedAccount = maybeExpectedAccount.value
+  const requestId = model.transactionRequestId + 1
+  return {
+    model: modifyFields(model, {
+      transactionRequestId: () => requestId,
+      transaction: () => TransactionState.Signing({ intent, expectedAccount }),
+    }),
+    commands: [
+      SubmitTransaction({
+        requestId,
+        intent,
+        expectedAccount,
+      }),
+    ],
+  }
+}
 
 const startCampaignTransaction = (
   model: Model,
   intent: TransactionIntent,
-): UpdateReturn =>
-  isWriteLocked(model.transaction) ||
-  Option.isNone(connectedWriteAccount(model))
-    ? { model }
-    : startTransaction(model, intent)
+): UpdateReturn => startTransaction(model, intent)
 
 type MilestoneTransactionIntent = Extract<
   TransactionIntent,
@@ -222,71 +319,130 @@ const startMilestoneTransaction = (
 const walletRequiredMessage = (networkName: string): string =>
   `Connect a wallet on ${networkName} before you submit this action.`
 
+const isCreateFormLocked = (model: Model): boolean =>
+  model.transaction._tag !== 'Idle' &&
+  model.transaction.intent._tag === 'CreateCampaign' &&
+  isWriteLocked(model.transaction)
+
+const isCurrentWalletRequest = (model: Model, requestId: number): boolean =>
+  requestId === model.walletRequestId
+
+const isCurrentTransactionRequest = (
+  model: Model,
+  requestId: number,
+): boolean => requestId === model.transactionRequestId
+
+const canAcceptWalletResult = (model: Model, requestId: number): boolean =>
+  isCurrentWalletRequest(model, requestId) &&
+  model.transaction._tag !== 'Signing'
+
 // UPDATE
 
 /** Applies one root Message and returns the next Model and optional Commands. */
 export const update = (model: Model, message: Message) =>
   Message.match<UpdateReturn>(message, {
-    ClickedConnectWallet: () => ({
-      model: modifyFields(model, { wallet: () => WalletState.Connecting() }),
-      commands: [ConnectWallet()],
-    }),
-    ClickedSwitchNetwork: () => ({
-      model: modifyFields(model, { wallet: () => WalletState.Connecting() }),
-      commands: [SwitchNetwork()],
-    }),
-    WalletChanged: () => ({ model, commands: [ReadWallet()] }),
-    CompletedReadWallet: ({ maybeSnapshot }) =>
-      applyWalletSnapshot(model, maybeSnapshot, model.expectedChainId),
-    FailedReadWallet: ({ error }) => ({
-      model: modifyFields(model, {
-        wallet: () => WalletState.Failed({ error }),
-      }),
-    }),
-    CompletedConnectWallet: ({ snapshot }) =>
-      applyWalletSnapshot(model, Option.some(snapshot), model.expectedChainId),
-    FailedConnectWallet: ({ error }) => ({
-      model: modifyFields(model, {
-        wallet: () => WalletState.Failed({ error }),
-      }),
-    }),
-    CompletedSwitchNetwork: ({ snapshot }) =>
-      applyWalletSnapshot(model, Option.some(snapshot), model.expectedChainId),
-    FailedSwitchNetwork: ({ error }) => ({
-      model: modifyFields(model, {
-        wallet: () => WalletState.Failed({ error }),
-      }),
-    }),
-    ClickedRefreshCampaigns: () => refreshUpdate(model),
-    CompletedLoadCampaigns: ({ campaigns }) => ({
-      model: modifyFields(model, {
-        campaigns: () => CampaignListState.Ready({ campaigns }),
-      }),
-    }),
-    FailedLoadCampaigns: ({ error }) => ({
-      model: modifyFields(model, {
-        campaigns: () => CampaignListState.Failed({ error }),
-      }),
-    }),
-    SelectedCampaign: ({ address }) =>
-      startCampaignDetailLoad(
-        modifyFields(model, {
-          maybeSelectedAddress: () => Option.some(address),
-          campaignDetail: () => CampaignDetailState.Loading(),
-          contributionInput: () => '',
-          maybeContributionError: () => Option.none(),
-          evidenceDrafts: () => [],
+    ClickedConnectWallet: () => {
+      if (isWriteLocked(model.transaction)) {
+        return { model }
+      }
+      const requestId = model.walletRequestId + 1
+      return {
+        model: modifyFields(model, {
+          walletRequestId: () => requestId,
+          wallet: () => WalletState.Connecting(),
         }),
-        address,
-      ),
+        commands: [ConnectWallet({ requestId })],
+      }
+    },
+    ClickedSwitchNetwork: () => {
+      if (isWriteLocked(model.transaction)) {
+        return { model }
+      }
+      const requestId = model.walletRequestId + 1
+      return {
+        model: modifyFields(model, {
+          walletRequestId: () => requestId,
+          wallet: () => WalletState.Connecting(),
+        }),
+        commands: [SwitchNetwork({ requestId })],
+      }
+    },
+    WalletChanged: () =>
+      model.transaction._tag !== 'Signing'
+        ? startWalletRead(
+            modifyFields(model, { wallet: () => WalletState.Connecting() }),
+          )
+        : { model },
+    CompletedReadWallet: ({ requestId, maybeSnapshot }) =>
+      canAcceptWalletResult(model, requestId)
+        ? applyWalletSnapshot(model, maybeSnapshot, model.expectedChainId)
+        : { model },
+    FailedReadWallet: ({ requestId, error }) =>
+      canAcceptWalletResult(model, requestId)
+        ? {
+            model: modifyFields(model, {
+              wallet: () => WalletState.Failed({ error }),
+            }),
+          }
+        : { model },
+    CompletedConnectWallet: ({ requestId, snapshot }) =>
+      canAcceptWalletResult(model, requestId)
+        ? applyWalletSnapshot(
+            model,
+            Option.some(snapshot),
+            model.expectedChainId,
+          )
+        : { model },
+    FailedConnectWallet: ({ requestId, error }) =>
+      canAcceptWalletResult(model, requestId)
+        ? {
+            model: modifyFields(model, {
+              wallet: () => WalletState.Failed({ error }),
+            }),
+          }
+        : { model },
+    CompletedSwitchNetwork: ({ requestId, snapshot }) =>
+      canAcceptWalletResult(model, requestId)
+        ? applyWalletSnapshot(
+            model,
+            Option.some(snapshot),
+            model.expectedChainId,
+          )
+        : { model },
+    FailedSwitchNetwork: ({ requestId, error }) =>
+      canAcceptWalletResult(model, requestId)
+        ? {
+            model: modifyFields(model, {
+              wallet: () => WalletState.Failed({ error }),
+            }),
+          }
+        : { model },
+    ClickedRefreshCampaigns: () => refreshUpdate(model),
+    CompletedLoadCampaigns: ({ requestId, campaigns }) =>
+      requestId === model.campaignRequestId
+        ? {
+            model: modifyFields(model, {
+              campaigns: () => CampaignListState.Ready({ campaigns }),
+              maybeFocusedCampaignIndex: maybeIndex =>
+                EffectArray.isReadonlyArrayEmpty(campaigns)
+                  ? Option.none()
+                  : Option.map(maybeIndex, index =>
+                      Math.min(index, campaigns.length - 1),
+                    ),
+            }),
+          }
+        : { model },
+    FailedLoadCampaigns: ({ requestId, error }) =>
+      requestId === model.campaignRequestId
+        ? {
+            model: modifyFields(model, {
+              campaigns: () => CampaignListState.Failed({ error }),
+            }),
+          }
+        : { model },
+    SelectedCampaign: ({ address }) => selectCampaign(model, address),
     ClickedCloseCampaign: () => ({
-      model: modifyFields(model, {
-        maybeSelectedAddress: () => Option.none(),
-        campaignDetail: () => CampaignDetailState.Idle(),
-        contributionInput: () => '',
-        maybeContributionError: () => Option.none(),
-        evidenceDrafts: () => [],
-      }),
+      model: closeCampaignDetail(model),
     }),
     CompletedLoadCampaignDetail: ({ address, requestId, detail }) => {
       if (
@@ -303,6 +459,16 @@ export const update = (model: Model, message: Message) =>
                 model: modifyFields(model, {
                   campaignDetail: () => CampaignDetailState.Ready({ detail }),
                   maybeContributionError: () => Option.none(),
+                  proofStep: currentStep =>
+                    CampaignDetailState.match(model.campaignDetail, {
+                      Idle: () => proofStepForDetail(detail),
+                      Loading: () => proofStepForDetail(detail),
+                      Failed: () => proofStepForDetail(detail),
+                      Ready: ({ detail: previousDetail }) =>
+                        sameAddress(previousDetail.summary.address, address)
+                          ? currentStep
+                          : proofStepForDetail(detail),
+                    }),
                 }),
               }
             : { model },
@@ -324,51 +490,78 @@ export const update = (model: Model, message: Message) =>
             : { model },
       })
     },
-    UpdatedCreateTitle: ({ value }) => ({
-      model: modifyFields(model, {
-        createForm: form =>
-          modifyFields(form, {
-            title: () => value,
-            maybeError: () => Option.none(),
-          }),
-      }),
-    }),
-    UpdatedCreateGoal: ({ value }) => ({
-      model: modifyFields(model, {
-        createForm: form =>
-          modifyFields(form, {
-            goalEth: () => value,
-            maybeError: () => Option.none(),
-          }),
-      }),
-    }),
-    UpdatedCreateDeadline: ({ value }) => ({
-      model: modifyFields(model, {
-        createForm: form =>
-          modifyFields(form, {
-            deadline: () => value,
-            maybeError: () => Option.none(),
-          }),
-      }),
-    }),
-    UpdatedCreateChallengeWindow: ({ value }) => ({
-      model: modifyFields(model, {
-        createForm: form =>
-          modifyFields(form, {
-            challengeWindowDays: () => value,
-            maybeError: () => Option.none(),
-          }),
-      }),
-    }),
-    UpdatedCreateMilestones: ({ value }) => ({
-      model: modifyFields(model, {
-        createForm: form =>
-          modifyFields(form, {
-            milestoneAmountsEth: () => value,
-            maybeError: () => Option.none(),
-          }),
-      }),
-    }),
+    UpdatedCreateTitle: ({ value }) =>
+      isCreateFormLocked(model)
+        ? { model }
+        : {
+            model: modifyFields(model, {
+              createForm: form =>
+                modifyFields(form, {
+                  title: () => value,
+                  maybeError: () => Option.none(),
+                }),
+            }),
+          },
+    UpdatedCreateGoal: ({ value }) =>
+      isCreateFormLocked(model)
+        ? { model }
+        : {
+            model: modifyFields(model, {
+              createForm: form =>
+                modifyFields(form, {
+                  goalEth: () => value,
+                  maybeError: () => Option.none(),
+                }),
+            }),
+          },
+    UpdatedCreateDeadline: ({ value }) =>
+      isCreateFormLocked(model)
+        ? { model }
+        : {
+            model: modifyFields(model, {
+              createForm: form =>
+                modifyFields(form, {
+                  deadline: () => value,
+                  maybeError: () => Option.none(),
+                }),
+            }),
+          },
+    UpdatedCreateChallengeWindow: ({ value }) =>
+      isCreateFormLocked(model)
+        ? { model }
+        : {
+            model: modifyFields(model, {
+              createForm: form =>
+                modifyFields(form, {
+                  challengeWindowDays: () => value,
+                  maybeError: () => Option.none(),
+                }),
+            }),
+          },
+    SelectedChallengeWindowUnit: ({ unit }) =>
+      isCreateFormLocked(model)
+        ? { model }
+        : {
+            model: modifyFields(model, {
+              createForm: form =>
+                modifyFields(form, {
+                  challengeWindowUnit: () => unit,
+                  maybeError: () => Option.none(),
+                }),
+            }),
+          },
+    UpdatedCreateMilestones: ({ value }) =>
+      isCreateFormLocked(model)
+        ? { model }
+        : {
+            model: modifyFields(model, {
+              createForm: form =>
+                modifyFields(form, {
+                  milestoneAmountsEth: () => value,
+                  maybeError: () => Option.none(),
+                }),
+            }),
+          },
     SubmittedCreateCampaign: () => {
       if (isWriteLocked(model.transaction)) {
         return { model }
@@ -576,26 +769,63 @@ export const update = (model: Model, message: Message) =>
         message: error.message,
       }),
     }),
-    CompletedSubmitTransaction: ({ intent, hash }) => ({
-      model: modifyFields(model, {
-        transaction: () => TransactionState.Pending({ intent, hash }),
-      }),
-      commands: [WaitForReceipt({ intent, hash })],
-    }),
-    FailedSubmitTransaction: ({ intent, error }) => ({
-      model: modifyFields(model, {
-        transaction: () =>
-          error.code === 'USER_REJECTED'
-            ? TransactionState.WalletRejected({ intent, error })
-            : TransactionState.Failed({ intent, error }),
-      }),
-    }),
-    CompletedWaitForReceipt: ({ intent, receipt }) =>
-      TransactionReceipt.match(receipt, {
+    CompletedSubmitTransaction: ({ requestId, intent, hash }) => {
+      if (
+        !isCurrentTransactionRequest(model, requestId) ||
+        model.transaction._tag !== 'Signing' ||
+        !Equal.equals(model.transaction.intent, intent)
+      ) {
+        return { model }
+      }
+      return {
+        model: modifyFields(model, {
+          transaction: () => TransactionState.Pending({ intent, hash }),
+        }),
+        commands: [WaitForReceipt({ requestId, intent, hash })],
+      }
+    },
+    FailedSubmitTransaction: ({ requestId, intent, error }) => {
+      if (
+        !isCurrentTransactionRequest(model, requestId) ||
+        model.transaction._tag !== 'Signing' ||
+        !Equal.equals(model.transaction.intent, intent)
+      ) {
+        return { model }
+      }
+      if (error.code === 'WALLET_ACCOUNT_CHANGED') {
+        return startWalletRead(
+          modifyFields(model, {
+            wallet: () => WalletState.Connecting(),
+            transaction: () => TransactionState.Idle(),
+          }),
+        )
+      }
+      return {
+        model: modifyFields(model, {
+          transaction: () =>
+            error.code === 'USER_REJECTED'
+              ? TransactionState.WalletRejected({ intent, error })
+              : TransactionState.Failed({ intent, error }),
+        }),
+      }
+    },
+    CompletedWaitForReceipt: ({ requestId, intent, receipt }) => {
+      if (
+        !isCurrentTransactionRequest(model, requestId) ||
+        model.transaction._tag !== 'Pending' ||
+        !Equal.equals(model.transaction.intent, intent) ||
+        !Equal.equals(model.transaction.hash, receipt.hash)
+      ) {
+        return { model }
+      }
+      return TransactionReceipt.match(receipt, {
         Confirmed: ({ hash, blockNumber }) => {
-          const refresh = refreshUpdate(model)
+          const refresh = refreshUpdate(model, true)
           return {
             model: modifyFields(refresh.model, {
+              ...(intent._tag === 'CreateCampaign'
+                ? { createForm: () => EMPTY_CREATE_FORM }
+                : {}),
               transaction: () =>
                 TransactionState.Confirmed({ intent, hash, blockNumber }),
             }),
@@ -603,7 +833,7 @@ export const update = (model: Model, message: Message) =>
           }
         },
         Reverted: ({ hash, blockNumber }) => {
-          const refresh = refreshUpdate(model)
+          const refresh = refreshUpdate(model, true)
           return {
             model: modifyFields(refresh.model, {
               transaction: () =>
@@ -612,26 +842,24 @@ export const update = (model: Model, message: Message) =>
             commands: refresh.commands ?? [],
           }
         },
-      }),
-    FailedWaitForReceipt: ({ intent, hash, error }) =>
-      TransactionState.match(model.transaction, {
-        Idle: () => ({ model }),
-        Signing: () => ({ model }),
-        Pending: current =>
-          current.hash === hash
-            ? {
-                model: modifyFields(model, {
-                  transaction: () =>
-                    TransactionState.ReceiptUnknown({ intent, hash, error }),
-                }),
-              }
-            : { model },
-        ReceiptUnknown: () => ({ model }),
-        Confirmed: () => ({ model }),
-        Reverted: () => ({ model }),
-        WalletRejected: () => ({ model }),
-        Failed: () => ({ model }),
-      }),
+      })
+    },
+    FailedWaitForReceipt: ({ requestId, intent, hash, error }) => {
+      if (
+        !isCurrentTransactionRequest(model, requestId) ||
+        model.transaction._tag !== 'Pending' ||
+        !Equal.equals(model.transaction.intent, intent) ||
+        !Equal.equals(model.transaction.hash, hash)
+      ) {
+        return { model }
+      }
+      return {
+        model: modifyFields(model, {
+          transaction: () =>
+            TransactionState.ReceiptUnknown({ intent, hash, error }),
+        }),
+      }
+    },
     ClickedRetryReceipt: () =>
       TransactionState.match(model.transaction, {
         Idle: () => ({ model }),
@@ -641,7 +869,13 @@ export const update = (model: Model, message: Message) =>
           model: modifyFields(model, {
             transaction: () => TransactionState.Pending({ intent, hash }),
           }),
-          commands: [WaitForReceipt({ intent, hash })],
+          commands: [
+            WaitForReceipt({
+              requestId: model.transactionRequestId,
+              intent,
+              hash,
+            }),
+          ],
         }),
         Confirmed: () => ({ model }),
         Reverted: () => ({ model }),
@@ -675,6 +909,195 @@ export const update = (model: Model, message: Message) =>
           }),
         }),
       }),
+    ToggledTheme: () => {
+      const nextTheme = model.theme === 'dark' ? 'paper' : 'dark'
+      return {
+        model: modifyFields(model, { theme: () => nextTheme }),
+        commands: [PersistTheme({ theme: nextTheme })],
+      }
+    },
+    HydratedShellPreferences: ({ theme, motion }) => ({
+      model: modifyFields(model, {
+        theme: () => theme,
+        motion: () => motion,
+      }),
+    }),
+    CompletedPersistTheme: () => ({ model }),
+    CycledMotion: () => {
+      const nextMotion =
+        model.motion === 'auto'
+          ? 'full'
+          : model.motion === 'full'
+            ? 'reduced'
+            : 'auto'
+      return {
+        model: modifyFields(model, { motion: () => nextMotion }),
+        commands: [PersistMotion({ motion: nextMotion })],
+      }
+    },
+    CompletedPersistMotion: () => ({ model }),
+    ToggledAudio: () => ({
+      model: modifyFields(model, { audioEnabled: enabled => !enabled }),
+    }),
+    ToggledShortcuts: () => ({
+      model: modifyFields(model, { shortcutsOpen: open => !open }),
+    }),
+    ToggledProofDrawer: () => ({
+      model: modifyFields(model, { proofDrawerOpen: open => !open }),
+    }),
+    SelectedProofStep: ({ step }) => ({
+      model: modifyFields(model, { proofStep: () => step }),
+    }),
+    SteppedProof: ({ delta }) => ({
+      model: modifyFields(model, {
+        proofStep: current => stepProofId(current, delta),
+      }),
+    }),
+    MovedLedgerFocus: ({ delta }) => {
+      if (Option.isSome(model.maybeSelectedAddress)) {
+        return { model }
+      }
+      return CampaignListState.match(model.campaigns, {
+        Idle: () => ({ model }),
+        Loading: () => ({ model }),
+        Failed: () => ({ model }),
+        Ready: ({ campaigns }) =>
+          EffectArray.isReadonlyArrayEmpty(campaigns)
+            ? { model }
+            : {
+                model: modifyFields(model, {
+                  maybeFocusedCampaignIndex: maybeCurrent =>
+                    Option.some(
+                      Option.match(maybeCurrent, {
+                        onNone: () => (delta < 0 ? campaigns.length - 1 : 0),
+                        onSome: current =>
+                          Math.max(
+                            0,
+                            Math.min(campaigns.length - 1, current + delta),
+                          ),
+                      }),
+                    ),
+                }),
+              },
+      })
+    },
+    OpenedFocusedCampaign: () => {
+      if (Option.isSome(model.maybeSelectedAddress)) {
+        return { model }
+      }
+      return CampaignListState.match(model.campaigns, {
+        Idle: () => ({ model }),
+        Loading: () => ({ model }),
+        Failed: () => ({ model }),
+        Ready: ({ campaigns }) =>
+          Option.match(
+            Option.flatMap(model.maybeFocusedCampaignIndex, index =>
+              EffectArray.get(campaigns, index),
+            ),
+            {
+              onNone: () => ({ model }),
+              onSome: listing => selectCampaign(model, listing.summary.address),
+            },
+          ),
+      })
+    },
+    ClosedOverlayOrCampaign: () => {
+      if (model.shortcutsOpen) {
+        return { model: modifyFields(model, { shortcutsOpen: () => false }) }
+      }
+      if (model.proofDrawerOpen) {
+        return { model: modifyFields(model, { proofDrawerOpen: () => false }) }
+      }
+      if (Option.isSome(model.maybeSelectedAddress)) {
+        return { model: closeCampaignDetail(model) }
+      }
+      if (Option.isSome(model.maybeFocusedCampaignIndex)) {
+        return {
+          model: modifyFields(model, {
+            maybeFocusedCampaignIndex: () => Option.none(),
+          }),
+        }
+      }
+      return { model }
+    },
+    ClickedCopyValue: ({ targetId, value, label }) => ({
+      model: modifyFields(model, { copyFeedback: () => Option.none() }),
+      commands: [CopyText({ targetId, value, label })],
+    }),
+    CompletedCopyValue: ({ targetId, label }) => ({
+      model: modifyFields(model, {
+        copyFeedback: () =>
+          Option.some(CopyFeedback.Succeeded({ targetId, label })),
+      }),
+      commands: [ClearCopyAfterDelay({ targetId })],
+    }),
+    FailedCopyValue: ({ targetId, label, error }) => ({
+      model: modifyFields(model, {
+        copyFeedback: () =>
+          Option.some(CopyFeedback.Failed({ targetId, label, error })),
+      }),
+    }),
+    ClearedCopyFeedback: ({ targetId }) => ({
+      model: Option.match(model.copyFeedback, {
+        onNone: () => model,
+        onSome: feedback =>
+          feedback.targetId === targetId
+            ? modifyFields(model, { copyFeedback: () => Option.none() })
+            : model,
+      }),
+    }),
+    AppliedDeadlinePreset: ({ days }) =>
+      isCreateFormLocked(model)
+        ? { model }
+        : Option.match(model.maybeFactoryInfo, {
+            onNone: () => ({ model }),
+            onSome: info => ({
+              model: modifyFields(model, {
+                createForm: form =>
+                  modifyFields(form, {
+                    deadline: () =>
+                      formatDeadlineInput(info.chainTimestamp, days),
+                    maybeError: () => Option.none(),
+                  }),
+              }),
+            }),
+          }),
+    UpdatedEvidenceNote: ({ milestoneId, value }) => ({
+      model: writeEvidenceNoteDraft(
+        model,
+        EvidenceNoteDraft.make({ milestoneId, note: value }),
+      ),
+    }),
+    ClickedHashEvidenceNote: ({ milestoneId }) => {
+      const note = evidenceNoteFor(model, milestoneId).trim()
+      if (note === '') {
+        return {
+          model: setEvidenceDraftError(
+            model,
+            milestoneId,
+            'Enter an evidence note or IPFS CID before hashing.',
+          ),
+        }
+      }
+      return {
+        model,
+        commands: [HashEvidenceNote({ milestoneId, note })],
+      }
+    },
+    CompletedHashEvidenceNote: ({ milestoneId, hash }) => ({
+      model: writeEvidenceDraft(
+        model,
+        EvidenceDraft.make({
+          milestoneId,
+          value: hash,
+          maybeError: Option.none(),
+        }),
+      ),
+    }),
+    CompletedMountDotGrid: () => ({ model }),
+    CompletedMountEscrowStage: () => ({ model }),
+    CompletedMountHoldConfirm: () => ({ model }),
+    CompletedMountShellEffects: () => ({ model }),
   })
 
 // INIT
@@ -687,25 +1110,34 @@ export const init = (config: AppConfig): UpdateReturn => ({
     factoryAddress: config.factoryAddress,
     deploymentBlock: config.deploymentBlock,
     wallet: WalletState.Disconnected(),
+    walletRequestId: 1,
     campaigns: CampaignListState.Loading(),
+    campaignRequestId: 1,
     maybeSelectedAddress: Option.none(),
     detailRequestId: 0,
     campaignDetail: CampaignDetailState.Idle(),
-    createForm: {
-      title: '',
-      goalEth: '',
-      deadline: '',
-      challengeWindowDays: '5',
-      milestoneAmountsEth: '',
-      maybeError: Option.none(),
-    },
+    createForm: EMPTY_CREATE_FORM,
     contributionInput: '',
     maybeContributionError: Option.none(),
     evidenceDrafts: [],
     transaction: TransactionState.Idle(),
+    transactionRequestId: 0,
     maybeFactoryInfo: Option.none(),
+    theme: 'dark',
+    motion: 'auto',
+    audioEnabled: true,
+    maybeFocusedCampaignIndex: Option.none(),
+    shortcutsOpen: false,
+    proofDrawerOpen: false,
+    proofStep: 'contribute',
+    copyFeedback: Option.none(),
+    evidenceNoteDrafts: [],
   },
-  commands: [ReadWallet(), LoadCampaigns(), LoadFactoryInfo()],
+  commands: [
+    ReadWallet({ requestId: 1 }),
+    LoadCampaigns({ requestId: 1 }),
+    LoadFactoryInfo(),
+  ],
 })
 
 // VIEW
@@ -714,7 +1146,12 @@ export const init = (config: AppConfig): UpdateReturn => ({
 export const view = (model: Model, h: HtmlBuilder<Message>): Document => ({
   title: 'Milestone Escrow Ledger',
   body: h.div(
-    [h.Class('app-shell')],
+    [
+      h.Class('app-shell'),
+      h.DataAttribute('theme', model.theme),
+      h.DataAttribute('motion', model.motion),
+      h.OnMount(MountShellEffects()),
+    ],
     [
       mastheadView(model, h),
       h.main(
@@ -730,9 +1167,23 @@ export const view = (model: Model, h: HtmlBuilder<Message>): Document => ({
               'Funds stay in the campaign contract. A receipt confirms every write.',
             ],
           ),
-          h.p([], [`Factory ${model.factoryAddress}`]),
+          h.div(
+            [h.Class('evidence-line')],
+            [
+              'Factory ',
+              copyableCode(
+                'footer-factory',
+                model.factoryAddress,
+                model.factoryAddress,
+                'factory address',
+                model,
+                h,
+              ),
+            ],
+          ),
         ],
       ),
+      ...shellOverlayNodes(model, h),
     ],
   ),
 })

@@ -17,6 +17,7 @@ describe('Vite configuration boundary', () => {
       Effect.exit(parseConfig(validEnvironment)),
     )
 
+    expect(Exit.isSuccess(result)).toBe(true)
     if (Exit.isSuccess(result)) {
       expect(result.value).toEqual({
         rpcUrl: validEnvironment.VITE_RPC_URL,
@@ -33,8 +34,7 @@ describe('Vite configuration boundary', () => {
       Effect.exit(
         parseConfig({
           ...validEnvironment,
-          VITE_FACTORY_ADDRESS:
-            '0x5FbDB2315678afecb367f032d93F642f64180Aa3',
+          VITE_FACTORY_ADDRESS: '0x5FbDB2315678afecb367f032d93F642f64180Aa3',
         }),
       ),
     )
@@ -45,6 +45,34 @@ describe('Vite configuration boundary', () => {
         '0x5fbdb2315678afecb367f032d93f642f64180aa3',
       )
     }
+  })
+
+  test('accepts an HTTPS Alchemy RPC URL', async () => {
+    const result = await Effect.runPromise(
+      Effect.exit(
+        parseConfig({
+          ...validEnvironment,
+          VITE_RPC_URL: 'https://eth-sepolia.g.alchemy.com/v2/test-key',
+          VITE_CHAIN_ID: '11155111',
+          VITE_NETWORK_NAME: 'Ethereum Sepolia',
+        }),
+      ),
+    )
+
+    expect(Exit.isSuccess(result)).toBe(true)
+  })
+
+  test('rejects a remote HTTP RPC URL', async () => {
+    const result = await Effect.runPromise(
+      Effect.exit(
+        parseConfig({
+          ...validEnvironment,
+          VITE_RPC_URL: 'http://alchemy.example/v2/test-key',
+        }),
+      ),
+    )
+
+    expect(Exit.isFailure(result)).toBe(true)
   })
 
   test('rejects a missing RPC URL', async () => {
@@ -72,9 +100,7 @@ describe('Vite configuration boundary', () => {
 
   test('rejects a non-numeric chain ID', async () => {
     const result = await Effect.runPromise(
-      Effect.exit(
-        parseConfig({ ...validEnvironment, VITE_CHAIN_ID: 'anvil' }),
-      ),
+      Effect.exit(parseConfig({ ...validEnvironment, VITE_CHAIN_ID: 'anvil' })),
     )
 
     expect(Exit.isFailure(result)).toBe(true)

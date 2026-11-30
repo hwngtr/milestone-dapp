@@ -1,14 +1,24 @@
 import { Array as EffectArray, Option } from 'effect'
 import type { Html, HtmlBuilder } from 'foldkit/html'
 
+import { contractProofDrawerView } from '../craft/contract-proof'
+import { escrowStageView } from '../craft/escrow-stage'
+import { keycapView } from '../craft/tactile'
 import {
   canObject,
   canRelease,
+  cappedTallySegments,
   effectiveCampaignStatus,
   evidenceDraftFor,
+  evidenceNoteFor,
+  formatDuration,
   formatEth,
+  formatEthCompact,
   formatTimestamp,
+  fundingPercent,
   isWriteLocked,
+  milestoneTally,
+  relativeToChain,
   sameAddress,
   shortAddress,
   walletAccount,
@@ -19,15 +29,24 @@ import {
   type CampaignDetail,
   CampaignDetailState,
   CampaignListState,
+  type CampaignListing,
   CampaignStatus,
-  type CampaignSummary,
   Milestone,
   MilestoneStatus,
   type Model,
   WalletState,
 } from '../model'
-import { actionButton, errorText } from './shared'
+import {
+  actionButton,
+  copyableCode,
+  errorText,
+  holdActionButton,
+  quorumMeterView,
+  shortHash,
+} from './shared'
 import { wrongNetworkBanner } from './shell'
+
+const DEADLINE_PRESET_DAYS: ReadonlyArray<number> = [1, 7, 14, 30]
 
 type CampaignStatusValue = typeof CampaignStatus.Type
 type MilestoneStatusValue = typeof MilestoneStatus.Type
@@ -46,60 +65,142 @@ const campaignStatusCopy = (
 
 const milestoneStatusCopy = (
   status: MilestoneStatusValue,
-): { readonly label: string; readonly className: string } =>
+): {
+  readonly label: string
+  readonly className: string
+  readonly nodeClass: string
+} =>
   MilestoneStatus.match(status, {
-    Pending: () => ({ label: 'Pending', className: 'status-pending' }),
+    Pending: () => ({
+      label: 'Pending',
+      className: 'status-pending',
+      nodeClass: 'milestone-pending',
+    }),
     ChallengeWindow: () => ({
       label: 'Challenge window',
       className: 'status-window',
+      nodeClass: 'milestone-window',
     }),
-    Vetoed: () => ({ label: 'Vetoed', className: 'status-vetoed' }),
-    Released: () => ({ label: 'Released', className: 'status-released' }),
+    Vetoed: () => ({
+      label: 'Vetoed',
+      className: 'status-vetoed',
+      nodeClass: 'milestone-vetoed',
+    }),
+    Released: () => ({
+      label: 'Released',
+      className: 'status-released',
+      nodeClass: 'milestone-released',
+    }),
   })
 
-const campaignRow = (
-  campaign: CampaignSummary,
-  index: number,
+const progressBar = (
+  raised: bigint,
+  goal: bigint,
   h: HtmlBuilder<Message>,
-): Html =>
-  h.keyed('li')(
-    campaign.address,
-    [h.Class('ledger-row')],
+  extraClass = '',
+): Html => {
+  const percent = fundingPercent(raised, goal)
+  return h.div(
+    [
+      h.Class(`funding-progress ${extraClass}`.trim()),
+      h.Role('progressbar'),
+      h.AriaLabel('Funding progress'),
+      h.AriaValuemin(0),
+      h.AriaValuemax(100),
+      h.AriaValuenow(percent),
+    ],
+    [
+      h.div([
+        h.Class('funding-progress-fill'),
+        h.Style({ transform: `scaleX(${percent / 100})` }),
+      ]),
+    ],
+  )
+}
+
+const campaignRow = (
+  model: Model,
+  listing: CampaignListing,
+  index: number,
+  isFocused: boolean,
+  h: HtmlBuilder<Message>,
+): Html => {
+  const { summary } = listing
+  const status = campaignStatusCopy(effectiveCampaignStatus(listing))
+  const deadlinePassed = listing.chainTimestamp >= summary.deadline
+  const deadlineCopy = deadlinePassed
+    ? `Closed ${relativeToChain(summary.deadline, listing.chainTimestamp)}`
+    : `${formatDuration(summary.deadline - listing.chainTimestamp)} left`
+
+  return h.keyed('li')(
+    summary.address,
+    [h.Class(isFocused ? 'ledger-row is-focused' : 'ledger-row')],
     [
       h.span([h.Class('row-index')], [String(index + 1).padStart(2, '0')]),
       h.div(
         [h.Class('row-title')],
         [
-          h.button(
+          h.div(
+            [h.Class('row-title-head')],
             [
-              h.Class('campaign-open'),
-              h.OnClick(
-                Message.SelectedCampaign({ address: campaign.address }),
+              h.button(
+                [
+                  h.Class('campaign-open'),
+                  h.OnClick(
+                    Message.SelectedCampaign({ address: summary.address }),
+                  ),
+                  h.AriaLabel(`Open campaign ${summary.title}`),
+                ],
+                [summary.title],
               ),
-              h.AriaLabel(`Open campaign ${campaign.title}`),
+              h.span(
+                [h.Class(`status-badge ${status.className}`)],
+                [status.label],
+              ),
             ],
-            [campaign.title],
           ),
-          h.span([], [shortAddress(campaign.address)]),
+          h.div(
+            [h.Class('row-address')],
+            [
+              copyableCode(
+                `row-addr-${summary.address}`,
+                summary.address,
+                shortAddress(summary.address),
+                'campaign address',
+                model,
+                h,
+              ),
+            ],
+          ),
         ],
       ),
       h.div(
-        [h.Class('row-fact')],
+        [h.Class('row-progress')],
         [
-          h.span([], ['Goal']),
-          h.strong([], [`${formatEth(campaign.goal)} ETH`]),
+          progressBar(listing.totalRaised, summary.goal, h, 'row-progress-bar'),
+          h.div(
+            [h.Class('row-progress-meta')],
+            [
+              h.span(
+                [
+                  h.Title(
+                    `${formatEth(listing.totalRaised)} / ${formatEth(summary.goal)} ETH`,
+                  ),
+                ],
+                [
+                  h.strong([], [formatEthCompact(listing.totalRaised)]),
+                  ` / ${formatEthCompact(summary.goal)} ETH`,
+                ],
+              ),
+              h.span([h.Class('row-deadline-meta')], [deadlineCopy]),
+            ],
+          ),
         ],
       ),
-      h.div(
-        [h.Class('row-fact row-deadline')],
-        [
-          h.span([], ['Deadline']),
-          h.strong([], [formatTimestamp(campaign.deadline)]),
-        ],
-      ),
-      h.span([h.Class('row-arrow'), h.AriaHidden(true)], ['↗']),
+      h.span([h.Class('row-arrow'), h.AriaHidden(true)], ['→']),
     ],
   )
+}
 
 const campaignListView = (model: Model, h: HtmlBuilder<Message>): Html =>
   CampaignListState.match(model.campaigns, {
@@ -144,7 +245,18 @@ const campaignListView = (model: Model, h: HtmlBuilder<Message>): Html =>
         onNonEmpty: rows =>
           h.ol(
             [h.Class('ledger-list')],
-            rows.map((campaign, index) => campaignRow(campaign, index, h)),
+            rows.map((listing, index) =>
+              campaignRow(
+                model,
+                listing,
+                index,
+                Option.match(model.maybeFocusedCampaignIndex, {
+                  onNone: () => false,
+                  onSome: focusedIndex => index === focusedIndex,
+                }),
+                h,
+              ),
+            ),
           ),
       }),
   })
@@ -167,9 +279,117 @@ const createField = (
     ],
   )
 
+const segmentWeight = (value: bigint, denominator: bigint): string => {
+  if (denominator <= 0n || value <= 0n) {
+    return '0'
+  }
+  const scaled = Number((value * 1000n) / denominator)
+  return String(Math.max(1, scaled))
+}
+
+const milestoneTallyView = (model: Model, h: HtmlBuilder<Message>): Html => {
+  const form = model.createForm
+  const tally = milestoneTally(form)
+  const hasInput =
+    form.milestoneAmountsEth.trim() !== '' || Option.isSome(tally.maybeGoal)
+
+  if (!hasInput) {
+    return h.empty
+  }
+
+  const countLabel = `${tally.amounts.length} ${tally.amounts.length === 1 ? 'milestone' : 'milestones'}`
+  const denominator = Option.match(tally.maybeGoal, {
+    onNone: () => tally.total,
+    onSome: goal => (tally.total > goal ? tally.total : goal),
+  })
+
+  const stateClass = Option.match(tally.maybeGoal, {
+    onNone: () => (tally.invalidEntries > 0 ? 'tally-over' : 'tally-neutral'),
+    onSome: goal => {
+      if (tally.invalidEntries > 0 || tally.total > goal) {
+        return 'tally-over'
+      }
+      if (
+        tally.total === goal &&
+        EffectArray.isReadonlyArrayNonEmpty(tally.amounts)
+      ) {
+        return 'tally-ok'
+      }
+      return 'tally-short'
+    },
+  })
+
+  const captionText =
+    tally.invalidEntries > 0
+      ? `${tally.invalidEntries} invalid ${tally.invalidEntries === 1 ? 'entry' : 'entries'} · enter decimal ETH amounts`
+      : Option.match(tally.maybeGoal, {
+          onNone: () =>
+            EffectArray.isReadonlyArrayNonEmpty(tally.amounts)
+              ? `${countLabel} · ${formatEth(tally.total)} ETH total`
+              : 'Enter milestone amounts separated by commas.',
+          onSome: goal => {
+            if (
+              tally.total === goal &&
+              EffectArray.isReadonlyArrayNonEmpty(tally.amounts)
+            ) {
+              return `${countLabel} · ${formatEth(tally.total)} of ${formatEth(goal)} ETH ✓`
+            }
+            if (tally.total < goal) {
+              return `${countLabel} · ${formatEth(tally.total)} of ${formatEth(goal)} ETH · ${formatEth(goal - tally.total)} ETH unassigned`
+            }
+            return `${countLabel} · ${formatEth(tally.total)} of ${formatEth(goal)} ETH · ${formatEth(tally.total - goal)} ETH over goal`
+          },
+        })
+
+  const capped = cappedTallySegments(tally.amounts, 24)
+  const segments = EffectArray.map(capped.visible, (segment, index) =>
+    h.keyed('span')(segment.id, [
+      h.Class(
+        `tally-segment ${index % 2 === 0 ? 'tally-segment-a' : 'tally-segment-b'}`,
+      ),
+      h.Title(
+        segment.groupedCount > 1
+          ? `${segment.groupedCount} grouped milestones · ${formatEth(segment.amount)} ETH`
+          : `${formatEth(segment.amount)} ETH`,
+      ),
+      h.Style({ flexGrow: segmentWeight(segment.amount, denominator) }),
+    ]),
+  )
+
+  const gapSegment = Option.match(tally.maybeGoal, {
+    onNone: () => h.empty,
+    onSome: goal =>
+      tally.total < goal
+        ? h.span([
+            h.Class('tally-gap'),
+            h.Style({
+              flexGrow: segmentWeight(goal - tally.total, denominator),
+            }),
+          ])
+        : h.empty,
+  })
+
+  return h.div(
+    [h.Class(`milestone-tally ${stateClass}`)],
+    [
+      h.div(
+        [h.Class('tally-bar'), h.AriaHidden(true)],
+        [...segments, gapSegment],
+      ),
+      h.p([h.Class('tally-caption')], [captionText]),
+    ],
+  )
+}
+
 const createCampaignForm = (model: Model, h: HtmlBuilder<Message>): Html => {
   const form = model.createForm
-  const locked = isWriteLocked(model.transaction)
+  const writeLocked = isWriteLocked(model.transaction)
+  const createTransactionLocked =
+    model.transaction._tag !== 'Idle' &&
+    model.transaction.intent._tag === 'CreateCampaign' &&
+    writeLocked
+  const formLocked = createTransactionLocked
+  const submitLocked = writeLocked
   const walletConnected = WalletState.match(model.wallet, {
     Disconnected: () => false,
     Connecting: () => false,
@@ -193,10 +413,9 @@ const createCampaignForm = (model: Model, h: HtmlBuilder<Message>): Html => {
       h.div(
         [h.Class('section-heading')],
         [
-          h.p([h.Class('eyebrow')], ['New entry']),
           h.h2([h.Id('create-campaign-title')], ['Open a campaign']),
           h.p(
-            [],
+            [h.Class('section-meta')],
             [
               'Set a goal, a deadline, and milestone amounts that sum to the goal.',
             ],
@@ -214,6 +433,7 @@ const createCampaignForm = (model: Model, h: HtmlBuilder<Message>): Html => {
           h.Name('title'),
           h.Type('text'),
           h.Value(form.title),
+          h.Disabled(formLocked),
           h.Required(true),
           h.Minlength(3),
           h.Maxlength(80),
@@ -234,6 +454,7 @@ const createCampaignForm = (model: Model, h: HtmlBuilder<Message>): Html => {
           h.InputMode('decimal'),
           h.Placeholder('10'),
           h.Value(form.goalEth),
+          h.Disabled(formLocked),
           h.Required(true),
           h.AriaInvalid(goalError !== ''),
           h.AriaDescribedBy(goalError === '' ? '' : 'create-goal-error'),
@@ -250,6 +471,7 @@ const createCampaignForm = (model: Model, h: HtmlBuilder<Message>): Html => {
           h.Name('deadline'),
           h.Type('datetime-local'),
           h.Value(form.deadline),
+          h.Disabled(formLocked),
           h.Required(true),
           h.AriaInvalid(deadlineError !== ''),
           h.AriaDescribedBy(
@@ -260,17 +482,43 @@ const createCampaignForm = (model: Model, h: HtmlBuilder<Message>): Html => {
         deadlineError,
         h,
       ),
+      Option.match(model.maybeFactoryInfo, {
+        onNone: () => h.empty,
+        onSome: () =>
+          h.div(
+            [
+              h.Class('deadline-presets'),
+              h.Role('group'),
+              h.AriaLabel('Chain-time deadline presets'),
+            ],
+            DEADLINE_PRESET_DAYS.map(days =>
+              h.keyed('button')(
+                String(days),
+                [
+                  h.Class('preset-chip'),
+                  h.Type('button'),
+                  h.Disabled(submitLocked),
+                  h.OnClick(Message.AppliedDeadlinePreset({ days })),
+                ],
+                [`+${days}d`],
+              ),
+            ),
+          ),
+      }),
       createField(
         'create-window',
-        'Challenge window in days',
+        form.challengeWindowUnit === 'minutes'
+          ? 'Challenge window in minutes'
+          : 'Challenge window in days',
         h.input([
           h.Id('create-window'),
           h.Name('challengeWindow'),
           h.Type('number'),
           h.Min('1'),
-          h.Max('49710'),
+          h.Max(form.challengeWindowUnit === 'minutes' ? '71582788' : '49710'),
           h.Step('1'),
           h.Value(form.challengeWindowDays),
+          h.Disabled(formLocked),
           h.Required(true),
           h.AriaInvalid(windowError !== ''),
           h.AriaDescribedBy(windowError === '' ? '' : 'create-window-error'),
@@ -279,15 +527,47 @@ const createCampaignForm = (model: Model, h: HtmlBuilder<Message>): Html => {
         windowError,
         h,
       ),
+      h.div(
+        [
+          h.Class('preset-chip-row'),
+          h.Role('group'),
+          h.AriaLabel('Challenge window unit'),
+        ],
+        [
+          h.button(
+            [
+              h.Class('preset-chip'),
+              h.Type('button'),
+              h.AriaPressed(String(form.challengeWindowUnit === 'days')),
+              h.Disabled(formLocked),
+              h.OnClick(Message.SelectedChallengeWindowUnit({ unit: 'days' })),
+            ],
+            ['Days'],
+          ),
+          h.button(
+            [
+              h.Class('preset-chip'),
+              h.Type('button'),
+              h.AriaPressed(String(form.challengeWindowUnit === 'minutes')),
+              h.Disabled(formLocked),
+              h.OnClick(
+                Message.SelectedChallengeWindowUnit({ unit: 'minutes' }),
+              ),
+            ],
+            ['Minutes'],
+          ),
+        ],
+      ),
       createField(
         'create-milestones',
         'Milestone amounts in ETH',
         h.textarea([
           h.Id('create-milestones'),
           h.Name('milestones'),
-          h.Rows(4),
+          h.Rows(3),
           h.Placeholder('4, 3, 3'),
           h.Value(form.milestoneAmountsEth),
+          h.Disabled(formLocked),
           h.Required(true),
           h.AriaInvalid(milestonesError !== ''),
           h.AriaDescribedBy(
@@ -298,6 +578,7 @@ const createCampaignForm = (model: Model, h: HtmlBuilder<Message>): Html => {
         milestonesError,
         h,
       ),
+      milestoneTallyView(model, h),
       Option.match(maybeDeposit, {
         onNone: () =>
           h.p(
@@ -312,22 +593,40 @@ const createCampaignForm = (model: Model, h: HtmlBuilder<Message>): Html => {
             ],
           ),
       }),
+      walletConnected
+        ? h.empty
+        : h.p(
+            [h.Class('form-note')],
+            ['Connect a wallet on the configured network to submit.'],
+          ),
       h.button(
         [
           h.Class('action-button button-orange submit-action'),
           h.Type('submit'),
           h.Disabled(
-            locked || !walletConnected || Option.isNone(model.maybeFactoryInfo),
+            submitLocked ||
+              !walletConnected ||
+              Option.isNone(model.maybeFactoryInfo),
           ),
         ],
-        [locked ? 'Transaction in progress' : 'Create campaign'],
+        [submitLocked ? 'Transaction in progress' : 'Create campaign'],
       ),
     ],
   )
 }
 
+const ledgerMetaCopy = (model: Model): string =>
+  CampaignListState.match(model.campaigns, {
+    Idle: () => `From block ${model.deploymentBlock.toString()}`,
+    Loading: () => `Reading from block ${model.deploymentBlock.toString()}…`,
+    Failed: () => `From block ${model.deploymentBlock.toString()}`,
+    Ready: ({ campaigns }) =>
+      `${campaigns.length} ${campaigns.length === 1 ? 'campaign' : 'campaigns'} · from block ${model.deploymentBlock.toString()}`,
+  })
+
 const ledgerLayout = (model: Model, h: HtmlBuilder<Message>): Html =>
-  h.div(
+  h.keyed('div')(
+    'ledger-view',
     [h.Class('ledger-layout')],
     [
       h.section(
@@ -355,7 +654,7 @@ const ledgerLayout = (model: Model, h: HtmlBuilder<Message>): Html =>
           h.aside(
             [h.Class('chain-note')],
             [
-              h.p([h.Class('eyebrow')], ['Chain context']),
+              h.p([h.Class('meta-heading')], ['Chain context']),
               h.dl(
                 [h.Class('fact-list')],
                 [
@@ -365,7 +664,16 @@ const ledgerLayout = (model: Model, h: HtmlBuilder<Message>): Html =>
                       h.dt([], ['Factory']),
                       h.dd(
                         [],
-                        [h.code([], [shortAddress(model.factoryAddress)])],
+                        [
+                          copyableCode(
+                            'factory-address',
+                            model.factoryAddress,
+                            shortAddress(model.factoryAddress),
+                            'factory address',
+                            model,
+                            h,
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -410,17 +718,8 @@ const ledgerLayout = (model: Model, h: HtmlBuilder<Message>): Html =>
                   h.div(
                     [],
                     [
-                      h.p(
-                        [h.Class('eyebrow registry-eyebrow')],
-                        [
-                          h.span([
-                            h.Class('eyebrow-halftone'),
-                            h.AriaHidden(true),
-                          ]),
-                          'Public registry',
-                        ],
-                      ),
                       h.h2([h.Id('campaign-list-title')], ['Campaign ledger']),
+                      h.p([h.Class('section-meta')], [ledgerMetaCopy(model)]),
                     ],
                   ),
                   actionButton(
@@ -452,33 +751,18 @@ const ledgerLayout = (model: Model, h: HtmlBuilder<Message>): Html =>
     ],
   )
 
-const progressBar = (
-  raised: bigint,
-  goal: bigint,
+const detailHero = (
+  model: Model,
+  detail: CampaignDetail,
   h: HtmlBuilder<Message>,
 ): Html => {
-  const percent = goal === 0n ? 0 : Number((raised * 100n) / goal)
-  return h.div(
-    [
-      h.Class('funding-progress'),
-      h.Role('progressbar'),
-      h.AriaLabel('Funding progress'),
-      h.AriaValuemin(0),
-      h.AriaValuemax(100),
-      h.AriaValuenow(percent),
-    ],
-    [
-      h.div([
-        h.Class('funding-progress-fill'),
-        h.Style({ transform: `scaleX(${percent / 100})` }),
-      ]),
-    ],
-  )
-}
-
-const detailHero = (detail: CampaignDetail, h: HtmlBuilder<Message>): Html => {
   const status = campaignStatusCopy(effectiveCampaignStatus(detail))
   const deadlinePassed = detail.chainTimestamp >= detail.summary.deadline
+  const deadlineRelative = relativeToChain(
+    detail.summary.deadline,
+    detail.chainTimestamp,
+  )
+
   return h.section(
     [h.Class('detail-hero')],
     [
@@ -487,13 +771,27 @@ const detailHero = (detail: CampaignDetail, h: HtmlBuilder<Message>): Html => {
         [
           h.p([h.Class('eyebrow')], ['Campaign file']),
           h.h2([], [detail.summary.title]),
-          h.p(
-            [],
+          h.div(
+            [h.Class('evidence-line')],
             [
               'Creator ',
-              h.code([], [shortAddress(detail.summary.creator)]),
+              copyableCode(
+                `creator-${detail.summary.creator}`,
+                detail.summary.creator,
+                shortAddress(detail.summary.creator),
+                'creator address',
+                model,
+                h,
+              ),
               ' / ',
-              h.code([], [shortAddress(detail.summary.address)]),
+              copyableCode(
+                `detail-addr-${detail.summary.address}`,
+                detail.summary.address,
+                shortAddress(detail.summary.address),
+                'campaign address',
+                model,
+                h,
+              ),
             ],
           ),
           h.span([h.Class(`status-badge ${status.className}`)], [status.label]),
@@ -503,19 +801,28 @@ const detailHero = (detail: CampaignDetail, h: HtmlBuilder<Message>): Html => {
         [h.Class('funding-block')],
         [
           h.p(
-            [h.Class('funding-numbers')],
             [
-              h.strong([], [formatEth(detail.totalRaised)]),
-              ` ETH of ${formatEth(detail.summary.goal)} ETH`,
+              h.Class('funding-numbers'),
+              h.Title(
+                `${formatEth(detail.totalRaised)} ETH of ${formatEth(detail.summary.goal)} ETH`,
+              ),
+            ],
+            [
+              h.strong([], [formatEthCompact(detail.totalRaised)]),
+              ` ETH of ${formatEthCompact(detail.summary.goal)} ETH`,
             ],
           ),
           progressBar(detail.totalRaised, detail.summary.goal, h),
           h.p(
-            [],
+            [h.Class('funding-deadline')],
             [
               deadlinePassed
-                ? 'Deadline passed on chain.'
-                : `Closes ${formatTimestamp(detail.summary.deadline)}.`,
+                ? `Closed ${deadlineRelative}`
+                : `Closes ${deadlineRelative}`,
+              h.span(
+                [h.Class('time-absolute')],
+                [` · ${formatTimestamp(detail.summary.deadline)}`],
+              ),
             ],
           ),
         ],
@@ -534,34 +841,65 @@ const detailHero = (detail: CampaignDetail, h: HtmlBuilder<Message>): Html => {
             [],
             [
               h.dt([], ['Challenge window']),
-              h.dd([], [`${detail.challengeWindow.toString()} seconds`]),
+              h.dd([], [formatDuration(detail.challengeWindow)]),
             ],
           ),
           h.div(
             [],
             [
               h.dt([], ['Locked deposit']),
-              h.dd([], [`${formatEth(detail.lockedDeposit)} ETH`]),
+              h.dd(
+                [h.Title(`${formatEth(detail.lockedDeposit)} ETH`)],
+                [`${formatEthCompact(detail.lockedDeposit)} ETH`],
+              ),
             ],
           ),
           h.div(
             [],
             [
               h.dt([], ['Your contribution']),
-              h.dd([], [`${formatEth(detail.donorContribution)} ETH`]),
+              h.dd(
+                [h.Title(`${formatEth(detail.donorContribution)} ETH`)],
+                [`${formatEthCompact(detail.donorContribution)} ETH`],
+              ),
             ],
           ),
           h.div(
             [],
             [
               h.dt([], ['Creator credit']),
-              h.dd([], [`${formatEth(detail.creatorWithdrawableAmount)} ETH`]),
+              h.dd(
+                [h.Title(`${formatEth(detail.creatorWithdrawableAmount)} ETH`)],
+                [`${formatEthCompact(detail.creatorWithdrawableAmount)} ETH`],
+              ),
             ],
           ),
         ],
       ),
     ],
   )
+}
+
+const milestoneMetaCopy = (
+  detail: CampaignDetail,
+  milestone: MilestoneValue,
+): string => {
+  const objectionCopy = `${formatEth(milestone.objectionWeight)} / ${formatEth(milestone.quorum)} ETH objection`
+  return MilestoneStatus.match(milestone.status, {
+    Pending: () =>
+      `Awaiting delivery · quorum ${formatEth(milestone.quorum)} ETH`,
+    ChallengeWindow: () => {
+      const windowCopy =
+        detail.chainTimestamp < milestone.windowEndsAt
+          ? `closes ${relativeToChain(milestone.windowEndsAt, detail.chainTimestamp)}`
+          : `closed ${relativeToChain(milestone.windowEndsAt, detail.chainTimestamp)}`
+      return `Delivered ${formatTimestamp(milestone.deliveredAt)} · window ${windowCopy} (${formatTimestamp(milestone.windowEndsAt)}) · ${objectionCopy}`
+    },
+    Released: () =>
+      `Delivered ${formatTimestamp(milestone.deliveredAt)} · window ended ${formatTimestamp(milestone.windowEndsAt)} · ${objectionCopy}`,
+    Vetoed: () =>
+      `Delivered ${formatTimestamp(milestone.deliveredAt)} · vetoed at ${objectionCopy}`,
+  })
 }
 
 const milestoneRow = (
@@ -585,73 +923,50 @@ const milestoneRow = (
   const showObject = canObject(detail, milestone)
   const showRelease = canRelease(detail, milestone)
   const evidenceDraft = evidenceDraftFor(model, milestone.id)
+  const evidenceNote = evidenceNoteFor(model, milestone.id)
   const evidenceError = errorText(evidenceDraft.maybeError, 'evidence')
 
   return h.keyed('li')(
     String(milestone.id),
-    [h.Class('milestone-entry')],
+    [h.Class(`milestone-entry ${status.nodeClass}`)],
     [
+      h.span([h.Class('timeline-node'), h.AriaHidden(true)]),
       h.div(
         [h.Class('milestone-heading')],
         [
-          h.span(
-            [h.Class('milestone-number')],
-            [String(milestone.id + 1).padStart(2, '0')],
-          ),
-          h.div(
-            [],
+          h.h3(
             [
-              h.h3([], [`${formatEth(milestone.amount)} ETH`]),
-              h.span(
-                [h.Class(`status-badge ${status.className}`)],
-                [status.label],
-              ),
+              h.Class('milestone-title'),
+              h.Title(`${formatEth(milestone.amount)} ETH`),
+            ],
+            [
+              `${String(milestone.id + 1).padStart(2, '0')} · ${formatEthCompact(milestone.amount)} ETH`,
             ],
           ),
+          h.span([h.Class(`status-badge ${status.className}`)], [status.label]),
         ],
       ),
-      h.dl(
-        [h.Class('milestone-facts')],
-        [
-          h.div(
-            [],
-            [
-              h.dt([], ['Objection weight']),
-              h.dd([], [`${formatEth(milestone.objectionWeight)} ETH`]),
-            ],
-          ),
-          h.div(
-            [],
-            [
-              h.dt([], ['Quorum']),
-              h.dd([], [`${formatEth(milestone.quorum)} ETH`]),
-            ],
-          ),
-          milestone.deliveredAt === 0n
-            ? h.div([], [h.dt([], ['Delivered']), h.dd([], ['Not yet'])])
-            : h.div(
-                [],
-                [
-                  h.dt([], ['Delivered']),
-                  h.dd([], [formatTimestamp(milestone.deliveredAt)]),
-                ],
-              ),
-          milestone.windowEndsAt === 0n
-            ? h.div([], [h.dt([], ['Window ends']), h.dd([], ['Not open'])])
-            : h.div(
-                [],
-                [
-                  h.dt([], ['Window ends']),
-                  h.dd([], [formatTimestamp(milestone.windowEndsAt)]),
-                ],
-              ),
-        ],
-      ),
+      h.p([h.Class('milestone-meta')], [milestoneMetaCopy(detail, milestone)]),
+      milestone.status._tag === 'ChallengeWindow'
+        ? quorumMeterView(milestone, h)
+        : h.empty,
       Option.match(milestone.maybeEvidenceHash, {
-        onNone: () =>
-          h.p([h.Class('evidence-line')], ['No evidence hash on chain.']),
+        onNone: () => h.empty,
         onSome: hash =>
-          h.p([h.Class('evidence-line')], ['Evidence ', h.code([], [hash])]),
+          h.div(
+            [h.Class('evidence-line')],
+            [
+              'Evidence ',
+              copyableCode(
+                `evidence-${milestone.id}`,
+                hash,
+                shortHash(hash),
+                'evidence hash',
+                model,
+                h,
+              ),
+            ],
+          ),
       }),
       milestone.donorObjected
         ? h.p(
@@ -671,6 +986,43 @@ const milestoneRow = (
               ),
             ],
             [
+              h.div(
+                [h.Class('evidence-hasher')],
+                [
+                  h.label(
+                    [h.For(`evidence-note-${milestone.id}`)],
+                    [`Evidence note or CID for milestone ${milestone.id + 1}`],
+                  ),
+                  h.div(
+                    [h.Class('evidence-hasher-row')],
+                    [
+                      h.input([
+                        h.Id(`evidence-note-${milestone.id}`),
+                        h.Name('evidenceNote'),
+                        h.Type('text'),
+                        h.Placeholder('ipfs://bafy... or release tag'),
+                        h.Value(evidenceNote),
+                        h.Disabled(locked),
+                        h.OnInput(value =>
+                          Message.UpdatedEvidenceNote({
+                            milestoneId: milestone.id,
+                            value,
+                          }),
+                        ),
+                      ]),
+                      actionButton(
+                        'Hash to 0x',
+                        Message.ClickedHashEvidenceNote({
+                          milestoneId: milestone.id,
+                        }),
+                        locked,
+                        h,
+                        'button-outline',
+                      ),
+                    ],
+                  ),
+                ],
+              ),
               h.label(
                 [h.For(`evidence-${milestone.id}`)],
                 [`Evidence hash for milestone ${milestone.id + 1}`],
@@ -711,35 +1063,38 @@ const milestoneRow = (
             ],
           )
         : h.empty,
-      h.div(
-        [h.Class('milestone-actions')],
-        [
-          showObject
-            ? actionButton(
-                'Object',
-                Message.ClickedObject({
-                  campaign: detail.summary.address,
-                  milestoneId: milestone.id,
-                }),
-                locked,
-                h,
-                'button-outline',
-              )
-            : h.empty,
-          showRelease
-            ? actionButton(
-                'Release',
-                Message.ClickedRelease({
-                  campaign: detail.summary.address,
-                  milestoneId: milestone.id,
-                }),
-                locked,
-                h,
-                'button-moss',
-              )
-            : h.empty,
-        ],
-      ),
+      showObject || showRelease
+        ? h.div(
+            [h.Class('milestone-actions')],
+            [
+              showObject
+                ? holdActionButton(
+                    'Object',
+                    'Hold 1.2s or press Enter to cast veto weight',
+                    Message.ClickedObject({
+                      campaign: detail.summary.address,
+                      milestoneId: milestone.id,
+                    }),
+                    locked,
+                    h,
+                    'button-outline',
+                  )
+                : h.empty,
+              showRelease
+                ? actionButton(
+                    'Release',
+                    Message.ClickedRelease({
+                      campaign: detail.summary.address,
+                      milestoneId: milestone.id,
+                    }),
+                    locked,
+                    h,
+                    'button-moss',
+                  )
+                : h.empty,
+            ],
+          )
+        : h.empty,
     ],
   )
 }
@@ -755,10 +1110,9 @@ const milestoneList = (
       h.div(
         [h.Class('section-heading')],
         [
-          h.p([h.Class('eyebrow')], ['Release schedule']),
           h.h2([h.Id('milestones-title')], ['Milestone ledger']),
           h.p(
-            [],
+            [h.Class('section-meta')],
             [
               'Delivery anchors an evidence hash. Donors can object during the challenge window. Anyone can release after it closes.',
             ],
@@ -781,6 +1135,134 @@ const milestoneList = (
       }),
     ],
   )
+
+const controlsReasonView = (
+  model: Model,
+  detail: CampaignDetail,
+  canContribute: boolean,
+  canFinalize: boolean,
+  hasAnyAction: boolean,
+  h: HtmlBuilder<Message>,
+): Html => {
+  const status = effectiveCampaignStatus(detail)
+  const txLocked = isWriteLocked(model.transaction)
+
+  return WalletState.match(model.wallet, {
+    Disconnected: () =>
+      h.div(
+        [h.Class('controls-reason')],
+        [
+          h.div(
+            [h.Class('controls-status')],
+            [
+              h.span([h.Class('status-dot dot-orange'), h.AriaHidden(true)]),
+              h.p(
+                [],
+                [
+                  canContribute
+                    ? 'Connect a wallet to contribute. Reading works without one.'
+                    : canFinalize
+                      ? 'Connect a wallet to finalize this campaign.'
+                      : 'Connect a wallet to sign campaign actions. Reading works without one.',
+                ],
+              ),
+            ],
+          ),
+          actionButton(
+            'Connect wallet',
+            Message.ClickedConnectWallet(),
+            txLocked,
+            h,
+          ),
+        ],
+      ),
+    Connecting: () =>
+      h.div(
+        [h.Class('controls-status')],
+        [
+          h.span([h.Class('status-dot dot-orange'), h.AriaHidden(true)]),
+          h.p([], ['Connecting wallet…']),
+        ],
+      ),
+    Failed: () =>
+      h.div(
+        [h.Class('controls-reason')],
+        [
+          h.div(
+            [h.Class('controls-status')],
+            [
+              h.span([h.Class('status-dot dot-danger'), h.AriaHidden(true)]),
+              h.p([], ['Wallet connection failed. Reconnect to sign actions.']),
+            ],
+          ),
+          actionButton(
+            'Retry wallet connection',
+            Message.ClickedConnectWallet(),
+            txLocked,
+            h,
+          ),
+        ],
+      ),
+    WrongNetwork: () =>
+      h.div(
+        [h.Class('controls-status')],
+        [
+          h.span([h.Class('status-dot dot-danger'), h.AriaHidden(true)]),
+          h.p(
+            [],
+            [
+              `Switch to ${model.networkName} (chain ${model.expectedChainId}) to sign actions.`,
+            ],
+          ),
+        ],
+      ),
+    Connected: () => {
+      if (hasAnyAction) {
+        return h.empty
+      }
+      const { dotClass, reason } = CampaignStatus.match(status, {
+        Funding: () => ({
+          dotClass: 'dot-moss',
+          reason: 'Goal reached. Waiting for the deadline to finalize.',
+        }),
+        Active: () => ({
+          dotClass: 'dot-moss',
+          reason:
+            'Active. Deliveries, objections, and releases happen on the milestone timeline.',
+        }),
+        Completed: () => ({
+          dotClass: 'dot-moss',
+          reason: 'Completed. All milestones released. Nothing left to sign.',
+        }),
+        Failed: () => ({
+          dotClass: 'dot-danger',
+          reason: 'Campaign failed. This wallet has no contribution to refund.',
+        }),
+        Canceled: () => ({
+          dotClass: 'dot-danger',
+          reason:
+            'Campaign canceled. This wallet has no contribution to refund.',
+        }),
+      })
+      return h.div(
+        [h.Class('controls-reason')],
+        [
+          h.div(
+            [h.Class('controls-status')],
+            [
+              h.span([h.Class(`status-dot ${dotClass}`), h.AriaHidden(true)]),
+              h.p([], [reason]),
+            ],
+          ),
+          h.p(
+            [h.Class('action-note')],
+            [`Your contribution: ${formatEth(detail.donorContribution)} ETH`],
+          ),
+        ],
+      )
+    },
+  })
+}
 
 const campaignActions = (
   model: Model,
@@ -807,17 +1289,23 @@ const campaignActions = (
   const canRefund =
     (status._tag === 'Failed' || status._tag === 'Canceled') &&
     detail.donorContribution > 0n
-  const canWithdraw = isCreator && detail.creatorWithdrawableAmount > 0n
+  const canWithdraw =
+    status._tag === 'Completed' &&
+    isCreator &&
+    detail.creatorWithdrawableAmount > 0n
+  const hasAnyAction = canContribute || canFinalize || canRefund || canWithdraw
 
   return h.aside(
     [h.Class('campaign-actions')],
     [
-      h.div(
-        [h.Class('section-heading')],
-        [
-          h.p([h.Class('eyebrow')], ['Your next action']),
-          h.h2([], ['Campaign controls']),
-        ],
+      h.div([h.Class('section-heading')], [h.h2([], ['Campaign controls'])]),
+      controlsReasonView(
+        model,
+        detail,
+        canContribute,
+        canFinalize,
+        hasAnyAction,
+        h,
       ),
       canContribute
         ? h.form(
@@ -873,8 +1361,9 @@ const campaignActions = (
           )
         : h.empty,
       canRefund
-        ? actionButton(
+        ? holdActionButton(
             'Claim refund',
+            'Hold 1.2s or press Enter to claim your full refund',
             Message.ClickedClaimRefund({ campaign: detail.summary.address }),
             locked,
             h,
@@ -890,12 +1379,14 @@ const campaignActions = (
             'button-moss',
           )
         : h.empty,
-      h.p(
-        [h.Class('action-note')],
-        [
-          'Every write waits for a wallet signature and a chain receipt. Other writes stay disabled while one is active.',
-        ],
-      ),
+      hasAnyAction
+        ? h.p(
+            [h.Class('action-note')],
+            [
+              'Every write waits for a wallet signature and a chain receipt. Other writes stay disabled while one is active.',
+            ],
+          )
+        : h.empty,
     ],
   )
 }
@@ -926,18 +1417,37 @@ const detailLayout = (model: Model, h: HtmlBuilder<Message>): Html =>
         ],
       ),
     Ready: ({ detail }) =>
-      h.div(
+      h.keyed('div')(
+        `detail-${detail.summary.address}`,
         [h.Class('detail-layout')],
         [
-          actionButton(
-            'Back to ledger',
-            Message.ClickedCloseCampaign(),
-            false,
-            h,
-            'button-quiet back-button',
+          h.div(
+            [h.Class('detail-top-bar')],
+            [
+              actionButton(
+                'Back to ledger',
+                Message.ClickedCloseCampaign(),
+                false,
+                h,
+                'button-quiet back-button',
+              ),
+              h.button(
+                [
+                  h.Class('keycap-button'),
+                  h.Type('button'),
+                  h.AriaLabel('Contract proof'),
+                  h.AriaPressed(String(model.proofDrawerOpen)),
+                  h.Title('Toggle Campaign.sol proof drawer (P)'),
+                  h.OnClick(Message.ToggledProofDrawer()),
+                ],
+                [keycapView('P', h), h.span([], ['Contract proof'])],
+              ),
+            ],
           ),
           wrongNetworkBanner(model, h),
-          detailHero(detail, h),
+          detailHero(model, detail, h),
+          escrowStageView(model, detail, h),
+          contractProofDrawerView(model, Option.some(detail), h),
           h.div(
             [h.Class('detail-grid')],
             [

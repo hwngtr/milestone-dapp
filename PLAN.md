@@ -45,8 +45,8 @@ The sentence to defend: **"Nobody, including me, can move the money."**
 | Week | Work | Verifiable output | Status |
 |---|---|---|---|
 | 3 | Contracts + Foundry tests + `make demo` | factory + EIP-1167 clones, full `Campaign` state machine, 38 unit tests + invariant suite green, Anvil lifecycle verified with `cast` | **done** (2026-11-11) |
-| 4 | Exhaustive milestone suite + hardening | multi-milestone flows, deliver/objection edge matrix, reentrancy attack test, gas optimization report | **done** |
-| 5-6 | Foldkit frontend + Effect transaction machine + viem RPC adapter | Campaign ledger and detail, every contract write, wallet and transaction states, Story and Scene tests, Anvil browser lifecycle | **done** (2026-11-24). D1/R2/webhooks/Cloudflare deferred |
+| 4 | Exhaustive milestone suite + hardening | multi-milestone flows, reentrancy attack tests, 500-donor release check, directed refund-solvency test, gas report | **done** |
+| 5-6 | Foldkit frontend + Effect transaction machine + viem RPC adapter | Campaign ledger and detail, every contract write, wallet and transaction states, Story and Scene tests, Anvil browser lifecycle | **done** (2026-11-30). D1/R2/webhooks/Cloudflare deferred |
 | 7 | Deploy to zkSync Sepolia + Ethereum Sepolia, measure real gas | Cost table replaced by measured numbers | planned |
 | 8 | Report (IEEE, 5 pages), README, demo | Submission | planned |
 

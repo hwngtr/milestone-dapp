@@ -2,6 +2,8 @@
 
 Date: 24 November 2026
 
+This file records the first Weeks 5-6 browser pass. See `docs/08-full-functional-audit.md` for the current test counts and the repeatable browser harness.
+
 ## Environment
 
 | Item | Value |

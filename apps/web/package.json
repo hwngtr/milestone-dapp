@@ -11,6 +11,8 @@
     "typecheck": "tsc --noEmit",
     "format": "oxfmt",
     "test": "vitest run",
+    "test:e2e": "node ../../scripts/e2e-local.cjs",
+    "test:e2e:preview": "E2E_PREVIEW=1 E2E_SMOKE_ONLY=1 node ../../scripts/e2e-local.cjs",
     "lint": "oxlint src && effect-tsgo patch --no-typescript --oxlint && oxlint --config .oxlintrc.effect.json --deny-warnings src"
   },
   "dependencies": {
@@ -18,6 +20,8 @@
     "@foldkit/ui": "0.171.0",
     "effect": "4.1.5",
     "foldkit": "0.171.0",
+    "pixi.js": "^8.23.0",
+    "tone": "^15.1.22",
     "viem": "2.58.6"
   },
   "devDependencies": {
@@ -31,6 +35,7 @@
     "oxfmt": "^0.66.0",
     "oxlint": "1.85.0",
     "oxlint-tsgolint": "7.0.2003",
+    "playwright-core": "1.64.1",
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2",
     "vite": "^8.3.1",

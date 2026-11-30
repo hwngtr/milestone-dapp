@@ -1,7 +1,8 @@
-import { Effect } from 'effect'
+import { Effect, Layer } from 'effect'
 import { Runtime } from 'foldkit'
 
 import { loadConfig } from './config'
+import { audioServiceLayer } from './craft/audio'
 import { Message, Model, init, update, view } from './main'
 import { subscriptions } from './subscriptions'
 
@@ -10,6 +11,11 @@ const root = document.getElementById('root')
 Effect.runPromise(loadConfig)
   .then(async config => {
     const { chainServiceLayer } = await import('./adapters/viem')
+    const resources = Layer.mergeAll(
+      chainServiceLayer(config),
+      audioServiceLayer,
+    )
+
     const application = Runtime.makeApplication({
       Model,
       init: () => init(config),
@@ -17,7 +23,7 @@ Effect.runPromise(loadConfig)
       view,
       subscriptions,
       container: root,
-      resources: chainServiceLayer(config),
+      resources,
       devTools: { Message },
     })
 

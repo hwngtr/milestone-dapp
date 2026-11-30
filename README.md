@@ -17,10 +17,12 @@ Donors can object and claim refunds. No privileged key can move the funds.
 | `docs/04-security-preview.md` | Threat model, mitigations, and invariants |
 | `docs/05-frontend-architecture.md` | Foldkit, Effect, viem, transaction states, and provider boundary |
 | `docs/06-weeks-5-6-verification.md` | Anvil browser lifecycle, transaction hashes, test results, and screenshots |
+| `docs/07-demo-guide.md` | Five-minute contract demo, browser flow, refund demo, and failure checks |
+| `docs/08-full-functional-audit.md` | Full test results, critical fixes, browser coverage, and remaining limits |
 | `contracts/Campaign.sol` | Funding, milestones, challenge windows, veto, refunds, and pull payouts |
 | `contracts/CampaignFactory.sol` | EIP-1167 clone factory with no authority over campaign funds |
 | `apps/web/` | Foldkit, Effect, and viem browser client |
-| `tests/` | 47 Foundry unit and invariant tests |
+| `tests/` | 52 Foundry unit, invariant, reentrancy, and gas-scaling tests |
 | `docs/gas-optimization-report.md` | Measured gas before and after the Week 3-4 optimization pass |
 | `deploy/demo.sh` | Full contract lifecycle on a fresh Anvil node |
 | `PLAN.md` | Week-by-week status |
@@ -39,16 +41,23 @@ make anvil
 make deploy-local
 ```
 
-`make demo` starts a fresh Anvil node and runs create, contribute, deliver, and release.
+`make demo` runs create, contribute, deliver, release, completion, and creator withdrawal. It
+starts Anvil when needed and also works on an existing node.
 `make deploy-local` prints the factory address for the web client.
 
 ## Run the web client
 
-The client uses Foldkit 0.171.0, Effect 4.1.5, and viem 2.58.6. One root Model owns wallet state,
-campaign reads, forms, and transaction feedback. `ChainService` is the only provider port.
-`src/adapters/viem.ts` is the only module that imports viem.
+The one-command local demo is:
 
-Start Anvil in a dedicated terminal:
+```bash
+make dev
+```
+
+It starts persistent Anvil, deploys the factory when needed, and starts Vite with the deployed factory address.
+
+The client uses Foldkit 0.171.0, Effect 4.1.5, and viem 2.58.6. One root Model owns wallet state, campaign reads, forms, and transaction feedback. `ChainService` is the only provider port. `src/adapters/viem.ts` is the only module that imports viem.
+
+For separate terminals, start Anvil first:
 
 ```bash
 make anvil
@@ -75,6 +84,8 @@ Available web targets:
 
 ```bash
 make web-test
+make web-e2e
+make web-e2e-preview
 make web-typecheck
 make web-lint
 make web-build
@@ -83,7 +94,8 @@ make web-check
 
 The client lists campaigns and opens campaign detail. It connects MetaMask and switches networks.
 It supports campaign creation, contributions, finalization, milestone delivery, objections, release,
-refunds, and creator withdrawal. It shows Signing, Pending, ReceiptUnknown, Confirmed, Reverted,
+refunds, and creator withdrawal after all milestones complete. Creator credit stays in escrow until
+then, so a later veto can still refund every donor in full. It shows Signing, Pending, ReceiptUnknown, Confirmed, Reverted,
 WalletRejected, and Failed states. A receipt timeout keeps writes locked and retries only the receipt.
 Deadline status uses the latest chain block timestamp.
 
@@ -105,8 +117,8 @@ See `docs/03-architecture.md` for the preserved projection design and its tradeo
 ## Deliberate exclusions
 
 The gas optimization pass reduced the full lifecycle test from 676,426 to 630,020 gas, a 6.86%
-saving. The Weeks 5-6 read views changed bytecode layout, so the current snapshot records 629,979 gas
-for that test. See `docs/gas-optimization-report.md`.
+saving. The read views and refund-solvency check changed bytecode layout, so the current snapshot
+records 632,145 gas for that test. See `docs/gas-optimization-report.md`.
 
 Out of scope for the whole project: fiat on-ramp, on-chain arbitration, ERC-20 contributions,
 upgradeable contracts, privacy, and a production indexer.

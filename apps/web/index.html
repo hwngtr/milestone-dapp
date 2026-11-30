@@ -3,9 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/riso/milestone-mark.svg" />
     <meta
       name="description"
       content="Milestone escrow crowdfunding. Donors release funds one verified milestone at a time."
+    />
+    <script>
+      try {
+        document.documentElement.dataset.theme =
+          localStorage.getItem('milestone-theme') === 'paper'
+            ? 'paper'
+            : 'dark'
+      } catch {
+        document.documentElement.dataset.theme = 'dark'
+      }
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600;700&display=swap"
     />
     <link href="/src/styles.css" rel="stylesheet" />
     <title>Milestone Ledger</title>

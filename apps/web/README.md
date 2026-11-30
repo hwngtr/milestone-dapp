@@ -23,7 +23,7 @@ make deploy-local
 make web-dev
 ```
 
-Set `VITE_FACTORY_ADDRESS` and `VITE_DEPLOYMENT_BLOCK` to the values printed by `make deploy-local`.
+Set `VITE_FACTORY_ADDRESS` to the address printed by `make deploy-local`. Set `VITE_DEPLOYMENT_BLOCK` to the block that contains that deployment. A fresh local factory uses block 1.
 The defaults target Anvil at `http://127.0.0.1:8545` on chain `31337`. If the client cannot reach the
 network, confirm that the `make anvil` terminal is still running.
 
@@ -58,8 +58,12 @@ make web-typecheck
 make web-lint
 make web-test
 make web-build
+make web-e2e
+make web-e2e-preview
 ```
 
-Story tests drive the reducer. Scene tests drive the rendered controls. The current web suite has 56
-tests: 21 Story, 20 Scene, 5 configuration, 6 error-mapping, and 4 receipt-boundary tests. The project defers D1, R2,
-webhooks, and a Cloudflare Worker. The client reads the configured RPC directly.
+The current web suite has 151 tests across 9 files. Story tests drive the reducer. Scene tests drive the rendered controls.
+
+`make web-e2e` starts isolated Anvil and Vite processes. It creates live campaigns through the browser and runs the full lifecycle and wallet-failure tests. `make web-e2e-preview` builds the production client and runs its smoke test. Both commands stop their services when they finish.
+
+The project defers D1, R2, webhooks, and a Cloudflare Worker. The client reads the configured RPC directly. See `docs/07-demo-guide.md` for the manual MetaMask demo.

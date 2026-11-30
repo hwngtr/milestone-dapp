@@ -103,7 +103,7 @@ The Alchemy URL, factory address, chain ID, and deployment block enter through `
 
 ## Provider boundary
 
-`ChainService` is the only application port. `makeChainService` in `src/adapters/viem.ts` is the only adapter that imports viem. The public client uses the configured RPC URL. The wallet client uses the injected EIP-1193 provider. Local development defaults to Anvil. Sepolia uses an Alchemy URL supplied through environment configuration.
+`ChainService` is the only application port. `makeChainService` in `src/adapters/viem.ts` is the only adapter that imports viem. The public client uses the configured RPC URL. The wallet client uses the injected EIP-1193 provider. A local MetaMask profile can import disposable Anvil test accounts on chain 31337. The application does not store those keys. Sepolia uses an Alchemy URL supplied through environment configuration.
 
 The frontend does not hide an Alchemy key. A browser-visible key must have domain restrictions and a spending limit. The README states this.
 
@@ -119,12 +119,12 @@ The adapter also reads the existing `challengeWindow()` and `lockedDeposit()` ge
 
 ## Verification
 
-- Foundry runs 47 tests across three suites, including four invariant properties.
-- The web suite runs 56 tests: 21 Story, 20 Scene, 5 configuration, 6 error-mapping, and 4 receipt-boundary tests.
-- Story tests cover transaction transitions, stale detail rejection, validation, and per-milestone evidence drafts.
-- Scene tests cover wallet connection, campaign selection, contribution, receipt retry, and transaction feedback.
-- The repository has no viem integration script. `deploy/demo.sh` exercises the contract lifecycle on Anvil with Foundry and `cast`.
-- A browser pass against a live Anvil deployment completed create, contribute, finalize, deliver, object, cancel, refund, release, and withdraw. It used a local EIP-1193 provider backed by unlocked Anvil accounts. A real MetaMask extension pass remains pending.
+- Foundry runs 52 tests across five suites, including four invariant properties and a directed veto-after-release refund-solvency test.
+- The web suite covers Story, Scene, configuration, adapter, audio, proof, stage, and tactile behavior.
+- Story tests cover transaction transitions, stale read rejection, signer changes, validation, and per-milestone evidence drafts.
+- Scene tests cover wallet connection, campaign selection, contribution, receipt retry, signer changes, and transaction feedback.
+- `scripts/e2e-local.cjs` drives the real viem adapter and contract lifecycle on isolated Anvil. `deploy/demo.sh` exercises the contract lifecycle with Foundry and `cast`.
+- The browser pass completed create, contribute, finalize, deliver, object, cancel, refund, release, completion, and withdrawal. It used a controlled EIP-1193 provider and public Anvil keys. A real MetaMask extension pass remains pending.
 - See `docs/06-weeks-5-6-verification.md` for addresses, transaction hashes, and screenshots.
 - `forge test`, `forge snapshot --check`, web typecheck, lint, tests, and production build must pass.
 

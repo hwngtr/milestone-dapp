@@ -9,30 +9,30 @@ Week 8 report.
 | # | Threat | Where it bites | Mitigation | Test |
 |---|---|---|---|---|
 | T1 | **Reentrancy on refund**, a donor contract re-enters `claimRefund` | `claimRefund`, `withdraw` | Checks-Effects-Interactions: zero the claim before the transfer; pull-over-push so no loop pays out. No lock modifier: with state settled before the call, re-entry sees a settled claim and gets nothing | Attacker contract that re-enters; assert one payout and unchanged balance |
-| T2 | **Reentrancy on release** | `withdraw` | Credit accounting updated before transfer; creator pulls, contract pushes nothing | Malicious creator contract |
+| T2 | **Reentrancy on release** | `withdraw` | Credit accounting updates before transfer. Only the creator can call `withdraw()`. | Malicious creator contract |
 | T3 | **Access control**, donor calls `deliver`, stranger calls `object` | `deliver`, `object` | `onlyCreator` modifier; `object` requires `balanceOf(msg.sender) > 0` **and** state `ChallengeWindow` | Negative tests for each role |
 | T4 | **Integer and rounding**, proportional refunds leave or create wei | `claimRefund` | Solidity 0.8 checked arithmetic; refunds computed with floor; `INV-1` asserts `sum(liabilities) <= balance` | Fuzz contributions across 3–5 donors, assert no over-withdrawal |
 | T5 | **Timestamp manipulation**, miner or sequencer shifts the deadline | `contribute`, `release` | Windows are days, not minutes; the only timing-sensitive rule is the challenge window; document the ±12 s L1 and sequencer-controlled L2 caveat | Test boundary: deadline−1, deadline, deadline+1 |
 | T6 | **Griefing / spam campaigns** | `createCampaign` | On-chain: a small creation deposit is the only mechanism the contract can enforce. Turnstile protects the UI only, not the contract | Test that the deposit is returned on completion, forfeited on failure |
 | T7 | **Evidence fraud**, creator posts a hash of a useless file | `deliver` | Cannot be solved on-chain. Donors judge and object; the hash proves non-tampering, not truth | Out of test scope; documented as a residual limitation |
 | T8 | **Objection-weight sniping**, contribute after delivery to buy voting power | `object` | Contributions are only accepted in `Funding`, so weight is fixed before any delivery exists | Attempt `contribute()` in `Active`; expect revert |
-| T9 | **Stuck funds**, an objection quorum reached on a milestone that no one can resolve | `object` | Structural removal: a quorum vetoes the milestone and cancels the campaign. There is no `Disputed` state to get stuck in. All unwithdrawn funds become pull-refundable; the only paths out of a canceled campaign are donor refunds and the creator's already-released credit | Quorum reached (weight > `totalRaised / 2`) → status `Canceled` → donors claim full refunds → any further `release`/`deliver` reverts with `WrongStatus` |
+| T9 | **Stuck funds or refund insolvency** | `object`, `release`, `withdraw` | A quorum vetoes the milestone and cancels the campaign. Creator credit cannot leave before `Completed`, so all donor principal remains available for full refunds even after earlier releases | Release milestone 0 → veto milestone 1 → creator withdrawal reverts → every donor receives an exact refund |
 | T10 | **Forced ETH**, `selfdestruct` or block reward inflates the balance | `INV-1` | Internal accounting is the source of truth; the invariant is `balance >= liabilities`, not `==` | Force-send ETH in a test; confirm invariant holds |
 | T11 | **Clone initialisation takeover**, attacker initialises a clone first | `clone.initialize` | `initializer` guard; factory initialises in the same transaction as deployment | Deploy, then attempt a second `initialize` |
 | T12 | **Unbounded loop**, release iterates donors and runs out of gas | `release` | No iteration over donors anywhere. Payments are pull-based | Gas test with 500 contributions; release cost must be constant |
 
-Week 3 test status: T3, T4 (fuzz side), T6, T8, T9, and T11 have passing tests in
-`tests/CampaignCore.t.sol`. The attack contracts for T1/T2, the boundary warps for T5, and the
-500-contribution gas test for T12 are Week 4 deliverables.
+Test status: T1, T2, T3, T4 (fuzz side), T6, T8, T9, T11, and T12 have passing tests. The
+reentrancy attack contracts are in `tests/Reentrancy.t.sol`. The 500-donor release check is in
+`tests/GasScaling.t.sol`. Boundary warps for T5 remain open.
 
 ## 2. Invariants
 
-Implemented and running under the fuzzer today (`tests/Invariants.t.sol`): INV-1, INV-2, INV-3,
-plus ghost-ledger agreement — the contract's accounting checked against an independent ledger the
-test maintains, after every fuzz step. INV-1 runs in its exact Week 3 form, `balance ==
-deposit + totalRaised - refunds`, because the funding/refund handlers produce no releases and no
-forced ETH; the general inequality below holds a fortiori and joins with Week 4's milestone
-handlers, which is also where INV-4 through INV-8 get their handlers.
+Implemented and running under the fuzzer (`tests/Invariants.t.sol`): INV-1, INV-2, INV-3,
+and ghost-ledger agreement. The handlers drive contributions, refunds, delivery, objections,
+release, withdrawal, time changes, and finalization. The test maintains an independent ledger
+and checks it after every sequence. The directed test
+`test_VetoAfterReleaseRefundsEveryoneAndBlocksCreatorWithdrawal` proves refund solvency after an
+earlier release. The fuzzer does not claim to observe a successful creator withdrawal.
 
 - **INV-1** `address(campaign).balance >= totalRaised - creatorWithdrawn - refundsWithdrawn`
   (inequality, because ETH can be forced in).

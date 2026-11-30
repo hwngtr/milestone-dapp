@@ -30,7 +30,8 @@ if [ -z "$FACTORY_ADDR" ]; then echo "factory deploy failed"; exit 1; fi
 echo "   factory: $FACTORY_ADDR"
 
 say "2. A creator opens a campaign: 10-ether goal, 3 milestones (4/3/3), 90 s funding, 90 s challenge window"
-DEADLINE=$(($(date +%s) + 90))
+CHAIN_NOW=$(cast block latest --field timestamp --rpc-url "$RPC")
+DEADLINE=$((CHAIN_NOW + 90))
 cast send "$FACTORY_ADDR" \
   "createCampaign(string,string,uint96,uint64,uint96[],uint32)" \
   "Clean water for Kampot" "r2://demo" "$GOAL" "$DEADLINE" \
@@ -61,12 +62,20 @@ cast rpc evm_increaseTime 95 >/dev/null; cast rpc evm_mine >/dev/null
 cast send "$CAMPAIGN" "release(uint8)" 0 --private-key "$DEPLOYER_KEY" >/dev/null
 echo "   milestone 0: $(cast call "$CAMPAIGN" 'milestoneStatus(uint8)(uint8)' 0) (3 = Released)"
 
-say "7. The creator pulls the payout. Push nothing; the creator calls withdraw()"
-cast send "$CAMPAIGN" "withdraw()" --private-key "$CREATOR_KEY" >/dev/null
-echo "   creator received 4 ether (milestone 0), still holding milestones 1-2"
-echo "   campaign escrow: $(cast balance "$CAMPAIGN") wei (6 ether + 0.01 deposit)"
+say "7. Milestones 1 and 2 follow the same deliver -> challenge -> release path"
+for MILESTONE in 1 2; do
+  cast send "$CAMPAIGN" "deliver(uint8,bytes32)" "$MILESTONE" "$EVIDENCE" --private-key "$CREATOR_KEY" >/dev/null
+  cast rpc evm_increaseTime 95 >/dev/null; cast rpc evm_mine >/dev/null
+  cast send "$CAMPAIGN" "release(uint8)" "$MILESTONE" --private-key "$DEPLOYER_KEY" >/dev/null
+  echo "   milestone $MILESTONE: $(cast call "$CAMPAIGN" 'milestoneStatus(uint8)(uint8)' "$MILESTONE") (3 = Released)"
+done
 
-say "8. What the class cannot do: there is no function that moves donor funds to an operator"
+say "8. Completion returns the deposit. The creator pulls all credit in one transaction"
+cast send "$CAMPAIGN" "withdraw()" --private-key "$CREATOR_KEY" >/dev/null
+echo "   creator received 10.01 ether (all milestones + creation deposit)"
+echo "   campaign escrow: $(cast balance "$CAMPAIGN") wei"
+
+say "9. What the class cannot do: there is no function that moves donor funds to an operator"
 echo "   no owner key, no pause, no upgrade, no admin withdraw. That is the whole claim."
 echo
 echo "demo complete"

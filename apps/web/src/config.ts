@@ -2,11 +2,17 @@ import { Data, Effect, Schema } from 'effect'
 
 import { Address } from './model'
 
-const HttpsUrl = Schema.String.pipe(
+const RpcUrl = Schema.String.pipe(
   Schema.refine((value: string): value is string => {
     try {
       const url = new URL(value)
-      return url.protocol === 'http:' || url.protocol === 'https:'
+      return (
+        url.protocol === 'https:' ||
+        (url.protocol === 'http:' &&
+          (url.hostname === 'localhost' ||
+            url.hostname === '127.0.0.1' ||
+            url.hostname === '[::1]'))
+      )
     } catch {
       return false
     }
@@ -40,7 +46,7 @@ const ViteEnvironment = Schema.Struct({
 
 /** Parsed Vite environment values consumed by the chain adapter. */
 export const AppConfig = Schema.Struct({
-  rpcUrl: HttpsUrl,
+  rpcUrl: RpcUrl,
   chainId: ChainId,
   factoryAddress: FactoryAddress,
   deploymentBlock: DeploymentBlock,

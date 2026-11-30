@@ -5,10 +5,9 @@ import {Test} from "forge-std/Test.sol";
 import {CampaignFactory} from "../contracts/CampaignFactory.sol";
 import {ICampaign} from "../contracts/interfaces/ICampaign.sol";
 
-/// @notice Week 3 invariants over funding and refunds. The fuzzer drives arbitrary sequences of
-///         contributions, refunds, warps, and finalizations against one campaign; the
-///         invariants must hold after every sequence. Milestone handlers join this suite in
-///         Week 4, extending INV-1 across releases.
+/// @notice Lifecycle invariants over funding, refunds, and milestones.
+///         The fuzzer drives arbitrary sequences of state-changing campaign operations;
+///         accounting invariants must hold after every sequence.
 contract CampaignInvariantsTest is Test {
     uint96 internal constant DEPOSIT = 0.01 ether;
     uint96 internal constant GOAL = 10 ether;
@@ -78,6 +77,30 @@ contract CampaignInvariantsTest is Test {
         } catch {}
     }
 
+    function deliver(uint256 milestoneSeed) external {
+        uint8 milestoneId = uint8(bound(milestoneSeed, 0, 2));
+        vm.prank(actors[0]);
+        try campaign.deliver(milestoneId, keccak256(abi.encode("evidence", milestoneId))) {} catch {}
+    }
+
+    function object(uint256 actorSeed, uint256 milestoneSeed) external {
+        uint256 i = bound(actorSeed, 1, 4);
+        uint8 milestoneId = uint8(bound(milestoneSeed, 0, 2));
+        if (campaign.contributionOf(actors[i]) == 0) return;
+        vm.prank(actors[i]);
+        try campaign.object(milestoneId) {} catch {}
+    }
+
+    function release(uint256 milestoneSeed) external {
+        uint8 milestoneId = uint8(bound(milestoneSeed, 0, 2));
+        try campaign.release(milestoneId) {} catch {}
+    }
+
+    function withdraw() external {
+        vm.prank(actors[0]);
+        try campaign.withdraw() {} catch {}
+    }
+
     function warp(uint256 timestamp) external {
         vm.warp(bound(timestamp, START, START + 9 days));
     }
@@ -88,17 +111,13 @@ contract CampaignInvariantsTest is Test {
 
     // ---------------------------------------------------------- invariants
 
-    /// @notice INV-1, exact form for Week 3: with no releases and no forced ETH, the balance
-    ///         must equal the locked deposit plus raised money minus refunded money. The
-    ///         documented inequality `balance >= totalRaised - creatorWithdrawn -
-    ///         refundsWithdrawn` follows a fortiori, and the forced-ETH case is covered by the
-    ///         inequality in Week 4's extended suite.
-    function invariant_INV1_balanceMatchesLedger() public view {
-        assertEq(
-            address(campaign).balance,
-            DEPOSIT + campaign.totalRaised() - ghostTotalRefunded,
-            "balance drifted from totalRaised minus refunds"
-        );
+    /// @notice INV-1: balance covers the locked deposit, donor principal, and any completed
+    ///         creator credit. Forced ETH can only push the balance above this liability line.
+    function invariant_INV1_balanceCoversEscrowLiabilities() public view {
+        uint256 required = uint8(campaign.status()) == uint8(ICampaign.Status.Completed)
+            ? ICampaign(campaign).creatorWithdrawableAmount()
+            : campaign.lockedDeposit() + campaign.totalRaised() - ghostTotalRefunded;
+        assertGe(address(campaign).balance, required, "balance below escrow liabilities");
     }
 
     /// @notice INV-2: no actor ever withdraws more than they contributed.

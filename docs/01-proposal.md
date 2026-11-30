@@ -34,8 +34,9 @@ contribute native ETH during the funding window.
   contribution at any time. No approval, no ticket, no deadline.
 - Goal met: the campaign enters `Active`. The creator delivers a milestone by posting an
   evidence hash. A challenge window opens.
-- No objections: anyone calls `release()`. The creator's withdrawable balance grows. The
-  creator pulls the money in a separate transaction.
+- No objections: anyone calls `release()`. The creator's escrow credit grows. The ETH stays in
+  the campaign until every milestone releases, so a later veto can still refund all donors. The
+  creator then pulls the credit and returned deposit in a separate transaction.
 - Objection quorum reached — a majority of the money, strictly more than half of `totalRaised`:
   the milestone is vetoed and the campaign is `Canceled`. Every donor withdraws their exact
   contribution at any time. A veto never freezes funds: without on-chain arbitration a frozen
@@ -90,7 +91,7 @@ governance token, privacy, production indexer.
 |---|---|
 | 1-2 | This package: proposal, necessity analysis, architecture |
 | 3-4 | Contracts, Foundry unit + fuzz + invariant tests, gas snapshot |
-| 5-6 | Frontend, wallet connection, Effect-TS tx machine, Cloudflare Workers |
+| 5-6 | Frontend, wallet connection, Effect-TS tx machine. Cloudflare Workers deferred |
 | 7 | Sepolia + zkSync Sepolia deployment, end-to-end test, measured gas |
 | 8 | IEEE report, README, demo recording, submission |
 

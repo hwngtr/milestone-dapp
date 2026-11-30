@@ -3,6 +3,7 @@ import { Array as EffectArray, Option, Schema } from 'effect'
 import {
   Address,
   type CampaignDetail,
+  type CampaignListing,
   CampaignStatus,
   CreateCampaignValidation,
   type CreateForm,
@@ -13,6 +14,7 @@ import {
   type Milestone,
   MilestoneStatus,
   type Model,
+  type ProofStepId,
   TransactionIntent,
   TransactionState,
   type WalletSnapshot,
@@ -60,20 +62,31 @@ export const parseDeadline = (value: string): Option.Option<bigint> => {
 }
 
 /**
+ * Converts a positive day or minute count into challenge-window seconds.
+ * @param value User-entered duration count.
+ * @param unit Unit for the duration count (`'days'` or `'minutes'`).
+ */
+export const parseChallengeWindow = (
+  value: string,
+  unit: 'days' | 'minutes',
+): Option.Option<bigint> => {
+  if (!/^\d+$/.test(value.trim())) {
+    return Option.none()
+  }
+  const multiplier = unit === 'minutes' ? 60n : SECONDS_PER_DAY
+  const seconds = BigInt(value.trim()) * multiplier
+  return seconds > 0n && seconds <= UINT32_MAX
+    ? Option.some(seconds)
+    : Option.none()
+}
+
+/**
  * Converts a positive day count into challenge-window seconds.
  * @param value User-entered day count.
  */
 export const parseChallengeWindowDays = (
   value: string,
-): Option.Option<bigint> => {
-  if (!/^\d+$/.test(value.trim())) {
-    return Option.none()
-  }
-  const seconds = BigInt(value.trim()) * SECONDS_PER_DAY
-  return seconds > 0n && seconds <= UINT32_MAX
-    ? Option.some(seconds)
-    : Option.none()
-}
+): Option.Option<bigint> => parseChallengeWindow(value, 'days')
 
 /**
  * Parses comma- or newline-separated milestone ETH amounts.
@@ -140,14 +153,18 @@ export const validateCreateForm = (
     })
   }
 
-  const maybeChallengeWindow = parseChallengeWindowDays(
+  const maybeChallengeWindow = parseChallengeWindow(
     form.challengeWindowDays,
+    form.challengeWindowUnit,
   )
   if (Option.isNone(maybeChallengeWindow)) {
     return CreateCampaignValidation.Invalid({
       error: {
         field: 'challengeWindow',
-        message: 'Enter a challenge window from 1 to 49,710 days.',
+        message:
+          form.challengeWindowUnit === 'minutes'
+            ? 'Enter a challenge window from 1 to 71,582,788 minutes.'
+            : 'Enter a challenge window from 1 to 49,710 days.',
       },
     })
   }
@@ -289,12 +306,12 @@ export const milestoneStatusFromNumber = (
  * @param detail Campaign detail read at one chain block.
  */
 export const effectiveCampaignStatus = (
-  detail: CampaignDetail,
+  snapshot: CampaignListing,
 ): CampaignStatus =>
-  CampaignStatus.match(detail.storedStatus, {
+  CampaignStatus.match(snapshot.storedStatus, {
     Funding: () =>
-      detail.chainTimestamp >= detail.summary.deadline
-        ? detail.totalRaised >= detail.summary.goal
+      snapshot.chainTimestamp >= snapshot.summary.deadline
+        ? snapshot.totalRaised >= snapshot.summary.goal
           ? CampaignStatus.Active()
           : CampaignStatus.Failed()
         : CampaignStatus.Funding(),
@@ -426,7 +443,100 @@ export const formatEth = (value: bigint): string => {
  * @param value Unix seconds.
  */
 export const formatTimestamp = (value: bigint): string =>
-  new Date(Number(value) * 1000).toLocaleString()
+  timestampFormat.format(new Date(Number(value) * 1000))
+
+const timestampFormat = new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+})
+
+const durationUnits: ReadonlyArray<readonly [bigint, string, string]> = [
+  [SECONDS_PER_DAY, ' day', ' days'],
+  [3_600n, ' h', ' h'],
+  [60n, ' min', ' min'],
+  [1n, ' s', ' s'],
+]
+
+/**
+ * Formats a second count with its two largest non-zero units, such as `1 day 15 h`.
+ * @param seconds Non-negative duration in seconds.
+ */
+export const formatDuration = (seconds: bigint): string => {
+  const parts = EffectArray.getSomes(
+    EffectArray.map(durationUnits, ([size, one, many]) => {
+      const count =
+        size === SECONDS_PER_DAY
+          ? seconds / size
+          : (seconds / size) % unitCeiling(size)
+      return count > 0n
+        ? Option.some(`${count}${count === 1n ? one : many}`)
+        : Option.none()
+    }),
+  )
+  return EffectArray.match(parts, {
+    onEmpty: () => '0 s',
+    onNonEmpty: nonEmpty => nonEmpty.slice(0, 2).join(' '),
+  })
+}
+
+const unitCeiling = (size: bigint): bigint => (size === 3_600n ? 24n : 60n)
+
+/**
+ * Describes a timestamp relative to chain time, such as `in 2 days` or `3 h ago`.
+ * @param target Timestamp to describe.
+ * @param chainTimestamp Latest block timestamp. Never `Date.now()`.
+ */
+export const relativeToChain = (
+  target: bigint,
+  chainTimestamp: bigint,
+): string => {
+  if (target === chainTimestamp) {
+    return 'now'
+  }
+  return target > chainTimestamp
+    ? `in ${formatDuration(target - chainTimestamp)}`
+    : `${formatDuration(chainTimestamp - target)} ago`
+}
+
+/**
+ * Returns funding progress as a whole percentage between 0 and 100.
+ * @param raised Total wei raised.
+ * @param goal Campaign goal in wei.
+ */
+export const fundingPercent = (raised: bigint, goal: bigint): number =>
+  goal === 0n ? 0 : Number(raised >= goal ? 100n : (raised * 100n) / goal)
+
+/** Live summary of milestone amounts typed into the creation form. */
+export interface MilestoneTally {
+  readonly amounts: ReadonlyArray<bigint>
+  readonly invalidEntries: number
+  readonly total: bigint
+  readonly maybeGoal: Option.Option<bigint>
+}
+
+/**
+ * Tallies the milestone amounts in the creation form while the user types.
+ * @param form Root-owned creation form values.
+ */
+export const milestoneTally = (form: CreateForm): MilestoneTally => {
+  const entries = EffectArray.filter(
+    EffectArray.map(form.milestoneAmountsEth.split(/[,\n]/), entry =>
+      entry.trim(),
+    ),
+    entry => entry !== '',
+  )
+  const amounts = EffectArray.getSomes(EffectArray.map(entries, parseEth))
+  return {
+    amounts,
+    invalidEntries: entries.length - amounts.length,
+    total: EffectArray.reduce(amounts, 0n, (sum, amount) => sum + amount),
+    maybeGoal: Option.filter(parseEth(form.goalEth), goal => goal > 0n),
+  }
+}
 
 /**
  * Shortens an address for compact display.
@@ -445,3 +555,194 @@ export const contributionError = (detail: CampaignDetail): FormError => ({
     detail.summary.goal - detail.totalRaised,
   )} ETH.`,
 })
+
+/**
+ * Formats wei as a compact decimal ETH string up to 4 fractional digits.
+ * Preserves non-zero sub-0.0001 values as `<0.0001`.
+ * @param value Wei amount.
+ */
+export const formatEthCompact = (value: bigint): string => {
+  if (value === 0n) {
+    return '0'
+  }
+  const whole = value / WEI_PER_ETH
+  const fraction4 = (value % WEI_PER_ETH)
+    .toString()
+    .padStart(18, '0')
+    .slice(0, 4)
+    .replace(/0+$/, '')
+  if (fraction4 === '') {
+    return whole === 0n ? '<0.0001' : whole.toString()
+  }
+  return `${whole}.${fraction4}`
+}
+
+/**
+ * Computes objection quorum progress as a whole percentage between 0 and 100.
+ * @param objectionWeight Accumulated objection ETH in wei.
+ * @param quorum Majority veto threshold in wei.
+ */
+export const quorumPercent = (
+  objectionWeight: bigint,
+  quorum: bigint,
+): number =>
+  quorum <= 0n || objectionWeight <= 0n
+    ? 0
+    : Number(
+        objectionWeight >= quorum ? 100n : (objectionWeight * 100n) / quorum,
+      )
+
+/**
+ * Formats a chain-relative deadline (`chainTimestamp + offsetDays`) for a datetime-local input.
+ * @param chainTimestamp Latest chain block timestamp in seconds.
+ * @param offsetDays Whole days after chain time.
+ */
+export const formatDeadlineInput = (
+  chainTimestamp: bigint,
+  offsetDays: number,
+): string => {
+  const targetSeconds = chainTimestamp + BigInt(offsetDays) * SECONDS_PER_DAY
+  const date = new Date(Number(targetSeconds) * 1000)
+  const pad2 = (part: number): string => String(part).padStart(2, '0')
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}`
+}
+
+/** Display segment inside the creation-form milestone tally bar. */
+export interface TallySegment {
+  readonly id: string
+  readonly amount: bigint
+  readonly groupedCount: number
+}
+
+/** Capped tally segments so 255-milestone campaigns never overflow narrow containers. */
+export interface CappedTally {
+  readonly visible: ReadonlyArray<TallySegment>
+  readonly totalCount: number
+}
+
+/**
+ * Caps rendered tally segments at `maxSegments` by folding overflow into a tail bucket.
+ * @param amounts Validated milestone amounts.
+ * @param maxSegments Maximum rendered DOM segments before grouping.
+ */
+export const cappedTallySegments = (
+  amounts: ReadonlyArray<bigint>,
+  maxSegments = 24,
+): CappedTally => {
+  if (amounts.length <= maxSegments) {
+    return {
+      visible: EffectArray.map(amounts, (amount, index) => ({
+        id: String(index),
+        amount,
+        groupedCount: 1,
+      })),
+      totalCount: amounts.length,
+    }
+  }
+  const headCount = Math.max(1, maxSegments - 1)
+  const head = EffectArray.map(
+    amounts.slice(0, headCount),
+    (amount, index) => ({
+      id: String(index),
+      amount,
+      groupedCount: 1,
+    }),
+  )
+  const tail = amounts.slice(headCount)
+  const tailAmount = EffectArray.reduce(tail, 0n, (sum, value) => sum + value)
+  return {
+    visible: EffectArray.append(head, {
+      id: `group-${headCount}`,
+      amount: tailAmount,
+      groupedCount: tail.length,
+    }),
+    totalCount: amounts.length,
+  }
+}
+
+/**
+ * Returns the plaintext evidence note draft for one milestone.
+ * @param model Root application Model.
+ * @param milestoneId Milestone index.
+ */
+export const evidenceNoteFor = (model: Model, milestoneId: number): string =>
+  Option.match(
+    EffectArray.findFirst(
+      model.evidenceNoteDrafts,
+      draft => draft.milestoneId === milestoneId,
+    ),
+    {
+      onNone: () => '',
+      onSome: draft => draft.note,
+    },
+  )
+
+/** Ordered Campaign.sol lifecycle proof walkthrough steps. */
+export const proofStepOrder: ReadonlyArray<ProofStepId> = [
+  'contribute',
+  'sync',
+  'deliver',
+  'object',
+  'release',
+  'payout',
+]
+
+/**
+ * Chooses the most relevant Campaign.sol proof step for a campaign's live state.
+ * @param detail Loaded campaign detail.
+ */
+export const proofStepForDetail = (detail: CampaignDetail): ProofStepId => {
+  if (
+    detail.storedStatus._tag === 'Funding' &&
+    detail.chainTimestamp >= detail.summary.deadline
+  ) {
+    return 'sync'
+  }
+  const status = effectiveCampaignStatus(detail)
+  return CampaignStatus.match<ProofStepId>(status, {
+    Funding: () => 'contribute',
+    Failed: () => 'payout',
+    Canceled: () => 'payout',
+    Completed: () => 'payout',
+    Active: () => {
+      const openChallenge = detail.milestones.some(
+        milestone =>
+          milestone.status._tag === 'ChallengeWindow' &&
+          detail.chainTimestamp < milestone.windowEndsAt,
+      )
+      if (openChallenge) {
+        return 'object'
+      }
+      const readyToRelease = detail.milestones.some(
+        milestone =>
+          milestone.status._tag === 'ChallengeWindow' &&
+          detail.chainTimestamp >= milestone.windowEndsAt,
+      )
+      if (readyToRelease) {
+        return 'release'
+      }
+      return detail.milestones.some(
+        milestone => milestone.status._tag === 'Pending',
+      )
+        ? 'deliver'
+        : 'payout'
+    },
+  })
+}
+
+/**
+ * Advances or rewinds the Campaign.sol proof step within bounds.
+ * @param current Current proof step.
+ * @param delta Step offset (`-1` or `+1`).
+ */
+export const stepProofId = (
+  current: ProofStepId,
+  delta: number,
+): ProofStepId => {
+  const index = proofStepOrder.indexOf(current)
+  const clamped = Math.max(
+    0,
+    Math.min(proofStepOrder.length - 1, (index === -1 ? 0 : index) + delta),
+  )
+  return proofStepOrder[clamped] ?? 'contribute'
+}

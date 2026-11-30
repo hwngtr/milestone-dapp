@@ -368,7 +368,7 @@ contract CampaignCoreTest is Test {
         campaign.release(0);
     }
 
-    function test_ReleasePaysCreator() public {
+    function test_ReleaseAccruesCreatorCreditUntilCompletion() public {
         _activate();
         vm.prank(creator);
         campaign.deliver(0, keccak256("evidence"));
@@ -376,12 +376,25 @@ contract CampaignCoreTest is Test {
         vm.prank(stranger); // permissionless release: no privileged caller exists
         campaign.release(0);
         assertEq(uint8(campaign.milestoneStatus(0)), uint8(ICampaign.MilestoneStatus.Released));
+        assertEq(Campaign(address(campaign)).creatorWithdrawableAmount(), 4 ether);
 
-        uint256 before = creator.balance;
         vm.prank(creator);
+        vm.expectRevert(ICampaign.CampaignNotCompleted.selector);
         campaign.withdraw();
-        assertEq(creator.balance, before + 4 ether);
-        assertEq(address(campaign).balance, DEPOSIT + 6 ether);
+        assertEq(address(campaign).balance, DEPOSIT + GOAL);
+    }
+
+    function test_RevertWhen_WithdrawBeforeCampaignCompleted() public {
+        _activate();
+        vm.prank(creator);
+        campaign.deliver(0, keccak256("evidence"));
+        vm.warp(block.timestamp + WINDOW + 1);
+        campaign.release(0);
+
+        vm.prank(creator);
+        vm.expectRevert(ICampaign.CampaignNotCompleted.selector);
+        campaign.withdraw();
+        assertEq(Campaign(address(campaign)).creatorWithdrawableAmount(), 4 ether);
     }
 
     function test_RevertWhen_ReleaseTwice() public {
@@ -450,6 +463,40 @@ contract CampaignCoreTest is Test {
         vm.prank(creator);
         vm.expectRevert(ICampaign.NothingToWithdraw.selector);
         campaign.withdraw();
+    }
+
+    function test_VetoAfterReleaseRefundsEveryoneAndBlocksCreatorWithdrawal() public {
+        _activate();
+        vm.prank(creator);
+        campaign.deliver(0, keccak256("evidence-0"));
+        vm.warp(block.timestamp + WINDOW + 1);
+        campaign.release(0);
+
+        vm.prank(creator);
+        campaign.deliver(1, keccak256("evidence-1"));
+        vm.prank(donor1);
+        campaign.object(1);
+        vm.prank(donor2);
+        campaign.object(1);
+        assertEq(uint8(campaign.status()), uint8(ICampaign.Status.Canceled));
+
+        vm.prank(creator);
+        vm.expectRevert(ICampaign.CampaignNotCompleted.selector);
+        campaign.withdraw();
+
+        uint256 b1 = donor1.balance;
+        uint256 b2 = donor2.balance;
+        uint256 b3 = donor3.balance;
+        vm.prank(donor1);
+        campaign.claimRefund();
+        vm.prank(donor2);
+        campaign.claimRefund();
+        vm.prank(donor3);
+        campaign.claimRefund();
+        assertEq(donor1.balance, b1 + 4 ether);
+        assertEq(donor2.balance, b2 + 3 ether);
+        assertEq(donor3.balance, b3 + 3 ether);
+        assertEq(address(campaign).balance, DEPOSIT);
     }
 
     function test_RevertWhen_ObjectTwice() public {

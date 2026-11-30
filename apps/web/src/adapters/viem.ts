@@ -16,19 +16,23 @@ import {
   custom,
   defineChain,
   http,
+  keccak256,
   parseAbi,
   parseAbiItem,
   parseEventLogs,
+  stringToBytes,
 } from 'viem'
 
 import { campaignAbi, factoryAbi } from '../abi'
 import { ChainService } from '../chain'
 import type { AppConfig } from '../config'
 import { campaignStatusFromNumber, milestoneStatusFromNumber } from '../domain'
+import { buildLogRanges } from '../log-ranges'
 import {
   type ActionError,
   Address,
   CampaignDetail,
+  CampaignListing,
   CampaignSummary,
   EvidenceHash,
   FactoryInfo,
@@ -65,9 +69,57 @@ const ErrorShape = Schema.Struct({
   shortMessage: Schema.optional(Schema.String),
   details: Schema.optional(Schema.String),
   cause: Schema.optional(Schema.Unknown),
+  data: Schema.optional(Schema.Unknown),
+  originalError: Schema.optional(Schema.Unknown),
 })
 
 const decodeProvider = Schema.decodeUnknownOption(ProviderSchema)
+
+const isMetaMaskFlag = (candidate: unknown): boolean =>
+  typeof candidate === 'object' &&
+  candidate !== null &&
+  Reflect.get(candidate, 'isMetaMask') === true
+
+const isPureMetaMask = (candidate: unknown): boolean =>
+  typeof candidate === 'object' &&
+  candidate !== null &&
+  Reflect.get(candidate, 'isMetaMask') === true &&
+  Reflect.get(candidate, 'isBraveWallet') !== true &&
+  Reflect.get(candidate, 'isRabby') !== true &&
+  Reflect.get(candidate, 'isPhantom') !== true
+
+const selectInjectedProvider = (): Option.Option<EIP1193Provider> => {
+  if (typeof window === 'undefined') {
+    return Option.none()
+  }
+  const injected: unknown = Reflect.get(window, 'ethereum')
+  if (typeof injected === 'object' && injected !== null) {
+    const maybeProviders: unknown = Reflect.get(injected, 'providers')
+    if (Array.isArray(maybeProviders)) {
+      const pureMetaMask = maybeProviders.find(
+        candidate =>
+          isPureMetaMask(candidate) && Option.isSome(decodeProvider(candidate)),
+      )
+      if (pureMetaMask !== undefined) {
+        return decodeProvider(pureMetaMask)
+      }
+      const anyMetaMask = maybeProviders.find(
+        candidate =>
+          isMetaMaskFlag(candidate) && Option.isSome(decodeProvider(candidate)),
+      )
+      if (anyMetaMask !== undefined) {
+        return decodeProvider(anyMetaMask)
+      }
+      const firstValid = maybeProviders.find(candidate =>
+        Option.isSome(decodeProvider(candidate)),
+      )
+      if (firstValid !== undefined) {
+        return decodeProvider(firstValid)
+      }
+    }
+  }
+  return decodeProvider(injected)
+}
 const decodeErrorShape = Schema.decodeUnknownOption(ErrorShape)
 const decodeAddress = Schema.decodeUnknownOption(Address)
 const decodeEvidenceHash = Schema.decodeUnknownOption(EvidenceHash)
@@ -101,6 +153,13 @@ const walletRequired = (operation: string): ActionError => ({
   operation,
   code: 'WALLET_REQUIRED',
   message: `${operation} requires a connected wallet. Connect MetaMask, then retry.`,
+  retryable: true,
+})
+
+const walletAccountChanged = (operation: string): ActionError => ({
+  operation,
+  code: 'WALLET_ACCOUNT_CHANGED',
+  message: `${operation} stopped because the wallet account changed. Select the account shown in the app, then retry.`,
   retryable: true,
 })
 
@@ -171,22 +230,37 @@ const inspectError = (cause: unknown, depth = 0): ErrorInspection =>
   Option.match(decodeErrorShape(cause), {
     onNone: () => ({ codes: [], text: '' }),
     onSome: info => {
-      const nested: ErrorInspection =
+      const nestedCause: ErrorInspection =
         depth >= 4
           ? { codes: [], text: '' }
           : inspectError(info.cause, depth + 1)
+      const nestedData: ErrorInspection =
+        depth >= 4
+          ? { codes: [], text: '' }
+          : inspectError(info.data, depth + 1)
+      const nestedOriginal: ErrorInspection =
+        depth >= 4
+          ? { codes: [], text: '' }
+          : inspectError(info.originalError, depth + 1)
       const codes = info.code === undefined ? [] : [String(info.code)]
       const text = [
         info.name ?? '',
         info.message ?? '',
         info.shortMessage ?? '',
         info.details ?? '',
-        nested.text,
+        nestedCause.text,
+        nestedData.text,
+        nestedOriginal.text,
       ]
         .filter(value => value !== '')
         .join(' ')
       return {
-        codes: EffectArray.appendAll(codes, nested.codes),
+        codes: [
+          ...codes,
+          ...nestedCause.codes,
+          ...nestedData.codes,
+          ...nestedOriginal.codes,
+        ],
         text,
       }
     },
@@ -218,10 +292,39 @@ export const mapActionError = (
     return userRejected(operation)
   }
   if (
+    normalizedCodes.includes('-32002') ||
+    /already pending|request of type .* already pending/i.test(normalizedText)
+  ) {
+    return {
+      operation,
+      code: 'WALLET_REQUEST_FAILED',
+      message: `${operation} is waiting on an existing MetaMask popup. Click the MetaMask extension icon to approve or cancel it, then retry.`,
+      retryable: true,
+    }
+  }
+  if (
+    /nonce too low|nonce too high|invalid nonce|nonce has already been used/i.test(
+      normalizedText,
+    )
+  ) {
+    return {
+      operation,
+      code: 'WALLET_REQUEST_FAILED',
+      message: `${operation} hit a stale MetaMask nonce after an Anvil reset. In MetaMask, open Settings > Advanced > Clear activity tab data, then retry.`,
+      retryable: true,
+    }
+  }
+  if (
     normalizedCodes.includes('insufficient_funds') ||
     /insufficient funds|insufficient balance/i.test(normalizedText)
   ) {
     return insufficientFunds(operation)
+  }
+  if (
+    normalizedCodes.some(code => code.includes('revert')) ||
+    /revert|execution reverted|contract error/i.test(normalizedText)
+  ) {
+    return contractRejected(operation)
   }
   if (
     normalizedCodes.some(code => code.includes('estimate_gas')) ||
@@ -230,12 +333,6 @@ export const mapActionError = (
     )
   ) {
     return gasEstimationFailed(operation)
-  }
-  if (
-    normalizedCodes.some(code => code.includes('revert')) ||
-    /revert|execution reverted|contract error/i.test(normalizedText)
-  ) {
-    return contractRejected(operation)
   }
   return source === 'wallet'
     ? walletRequestFailed(operation)
@@ -249,7 +346,12 @@ const rpcEffect = <A>(
 ): Effect.Effect<A, ActionError> =>
   Effect.tryPromise({
     try: run,
-    catch: cause => mapActionError(operation, cause, source),
+    catch: cause => {
+      if (source === 'wallet' && typeof console !== 'undefined') {
+        console.error('[Milestone MetaMask]', operation, cause)
+      }
+      return mapActionError(operation, cause, source)
+    },
   })
 
 const parseChainId = (input: unknown): Option.Option<number> =>
@@ -263,8 +365,7 @@ const parseChainId = (input: unknown): Option.Option<number> =>
 const requireProvider = (
   operation: string,
 ): Effect.Effect<EIP1193Provider, ActionError> =>
-  Effect.sync((): unknown => Reflect.get(window, 'ethereum')).pipe(
-    Effect.flatMap(injected => Effect.succeed(decodeProvider(injected))),
+  Effect.sync(() => selectInjectedProvider()).pipe(
     Effect.flatMap(maybeProvider =>
       Option.match(maybeProvider, {
         onNone: () => Effect.fail(walletUnavailable(operation)),
@@ -432,29 +533,81 @@ export const makeChainService = (config: AppConfig): ChainService => {
     transport: http(config.rpcUrl),
   })
 
-  const listCampaigns: ChainService['listCampaigns'] = Effect.gen(function* () {
-    const logs = yield* rpcEffect('list campaigns', () =>
-      publicClient.getLogs({
-        address: config.factoryAddress,
-        fromBlock: config.deploymentBlock,
-        toBlock: 'latest',
-      }),
+  const readCampaignIndex = Effect.gen(function* () {
+    const block = yield* rpcEffect('read latest ledger block', () =>
+      publicClient.getBlock({ blockTag: 'latest' }),
+    )
+    if (config.deploymentBlock > block.number) {
+      return yield* Effect.fail(invalidResponse('list campaigns'))
+    }
+    const logGroups = yield* Effect.forEach(
+      buildLogRanges(config.deploymentBlock, block.number, 2_000n),
+      range =>
+        rpcEffect('list campaigns', () =>
+          publicClient.getLogs({
+            address: config.factoryAddress,
+            ...range,
+          }),
+        ),
+      { concurrency: 4 },
     )
     const events = yield* Effect.try({
       try: () =>
         parseEventLogs({
           abi: factoryContractAbi,
-          logs,
+          logs: EffectArray.flatMap(logGroups, logs => logs),
           eventName: 'CampaignCreated',
           strict: true,
         }),
       catch: () => invalidResponse('list campaigns'),
     })
-    return yield* Option.all(events.map(summaryFromCreatedLog)).pipe(
+    const summaries = yield* Option.all(events.map(summaryFromCreatedLog)).pipe(
       Option.match({
         onNone: () => Effect.fail(invalidResponse('list campaigns')),
         onSome: campaigns => Effect.succeed(campaigns),
       }),
+    )
+    return { block, summaries }
+  })
+
+  const listCampaigns: ChainService['listCampaigns'] = Effect.gen(function* () {
+    const { block, summaries } = yield* readCampaignIndex
+    return yield* Effect.forEach(
+      summaries,
+      summary =>
+        Effect.gen(function* () {
+          const { status, totalRaised } = yield* Effect.all({
+            status: rpcEffect('read campaign status', () =>
+              publicClient.readContract({
+                address: summary.address,
+                abi: campaignContractAbi,
+                functionName: 'status',
+                blockNumber: block.number,
+              }),
+            ),
+            totalRaised: rpcEffect('read total raised', () =>
+              publicClient.readContract({
+                address: summary.address,
+                abi: campaignContractAbi,
+                functionName: 'totalRaised',
+                blockNumber: block.number,
+              }),
+            ),
+          })
+          return yield* Option.match(campaignStatusFromNumber(status), {
+            onNone: () => Effect.fail(invalidResponse('list campaigns')),
+            onSome: storedStatus =>
+              Effect.succeed(
+                CampaignListing.make({
+                  summary,
+                  storedStatus,
+                  totalRaised,
+                  chainTimestamp: block.timestamp,
+                }),
+              ),
+          })
+        }),
+      { concurrency: 8 },
     )
   })
 
@@ -463,7 +616,7 @@ export const makeChainService = (config: AppConfig): ChainService => {
     maybeAccount,
   ) =>
     Effect.gen(function* () {
-      const summaries = yield* listCampaigns
+      const { block, summaries } = yield* readCampaignIndex
       const maybeSummary = EffectArray.findFirst(
         summaries,
         summary => summary.address === campaign,
@@ -472,9 +625,6 @@ export const makeChainService = (config: AppConfig): ChainService => {
         return yield* Effect.fail(invalidResponse('read campaign detail'))
       }
 
-      const block = yield* rpcEffect('read latest campaign block', () =>
-        publicClient.getBlock({ blockTag: 'latest' }),
-      )
       const reads = yield* Effect.all({
         status: rpcEffect('read campaign status', () =>
           publicClient.readContract({
@@ -567,21 +717,27 @@ export const makeChainService = (config: AppConfig): ChainService => {
         return yield* Effect.fail(invalidResponse('read campaign detail'))
       }
 
-      const deliveryLogs = yield* rpcEffect(
-        'read milestone delivery logs',
-        () =>
-          publicClient.getLogs({
-            address: campaign,
-            event: milestoneDeliveredEvent,
-            fromBlock: config.deploymentBlock,
-            toBlock: block.number,
-          }),
+      const deliveryLogGroups = yield* Effect.forEach(
+        buildLogRanges(
+          maybeSummary.value.deploymentBlock,
+          block.number,
+          2_000n,
+        ),
+        range =>
+          rpcEffect('read milestone delivery logs', () =>
+            publicClient.getLogs({
+              address: campaign,
+              event: milestoneDeliveredEvent,
+              ...range,
+            }),
+          ),
+        { concurrency: 4 },
       )
       const deliveries = yield* Effect.try({
         try: () =>
           parseEventLogs({
             abi: campaignContractAbi,
-            logs: deliveryLogs,
+            logs: EffectArray.flatMap(deliveryLogGroups, logs => logs),
             eventName: 'MilestoneDelivered',
             strict: true,
           }),
@@ -659,6 +815,7 @@ export const makeChainService = (config: AppConfig): ChainService => {
               donorObjected,
             })
           }),
+        { concurrency: 8 },
       )
 
       return CampaignDetail.make({
@@ -703,7 +860,10 @@ export const makeChainService = (config: AppConfig): ChainService => {
     },
   )
 
-  const submitTransaction: ChainService['submitTransaction'] = intent =>
+  const submitTransaction: ChainService['submitTransaction'] = (
+    intent,
+    expectedAccount,
+  ) =>
     Effect.gen(function* () {
       const snapshot = yield* connectedSnapshot('submit transaction')
       if (snapshot.chainId !== config.chainId) {
@@ -715,6 +875,13 @@ export const makeChainService = (config: AppConfig): ChainService => {
         chain,
         transport: custom(provider),
       })
+      const actualAccount = wallet.account?.address
+      if (
+        actualAccount === undefined ||
+        actualAccount.toLowerCase() !== expectedAccount.toLowerCase()
+      ) {
+        return yield* Effect.fail(walletAccountChanged('submit transaction'))
+      }
       const creationDeposit =
         intent._tag === 'CreateCampaign'
           ? yield* rpcEffect('read factory deposit', () =>
@@ -725,6 +892,100 @@ export const makeChainService = (config: AppConfig): ChainService => {
               }),
             )
           : 0n
+      const estimateGasForIntent = (): Promise<bigint> =>
+        TransactionIntent.match(intent, {
+          CreateCampaign: ({
+            title,
+            goal,
+            deadline,
+            challengeWindow,
+            milestoneAmounts,
+          }) =>
+            publicClient.estimateContractGas({
+              account: snapshot.account,
+              address: config.factoryAddress,
+              abi: factoryContractAbi,
+              functionName: 'createCampaign',
+              args: [
+                title,
+                '',
+                goal,
+                deadline,
+                milestoneAmounts,
+                Number(challengeWindow),
+              ],
+              value: creationDeposit,
+            }),
+          Contribute: ({ campaign, amount }) =>
+            publicClient.estimateContractGas({
+              account: snapshot.account,
+              address: campaign,
+              abi: campaignContractAbi,
+              functionName: 'contribute',
+              value: amount,
+            }),
+          Deliver: ({ campaign, milestoneId, evidenceHash }) =>
+            publicClient.estimateContractGas({
+              account: snapshot.account,
+              address: campaign,
+              abi: campaignContractAbi,
+              functionName: 'deliver',
+              args: [milestoneId, evidenceHash],
+            }),
+          Object: ({ campaign, milestoneId }) =>
+            publicClient.estimateContractGas({
+              account: snapshot.account,
+              address: campaign,
+              abi: campaignContractAbi,
+              functionName: 'object',
+              args: [milestoneId],
+            }),
+          Release: ({ campaign, milestoneId }) =>
+            publicClient.estimateContractGas({
+              account: snapshot.account,
+              address: campaign,
+              abi: campaignContractAbi,
+              functionName: 'release',
+              args: [milestoneId],
+            }),
+          Finalize: ({ campaign }) =>
+            publicClient.estimateContractGas({
+              account: snapshot.account,
+              address: campaign,
+              abi: campaignContractAbi,
+              functionName: 'finalizeOutcome',
+            }),
+          ClaimRefund: ({ campaign }) =>
+            publicClient.estimateContractGas({
+              account: snapshot.account,
+              address: campaign,
+              abi: campaignContractAbi,
+              functionName: 'claimRefund',
+            }),
+          Withdraw: ({ campaign }) =>
+            publicClient.estimateContractGas({
+              account: snapshot.account,
+              address: campaign,
+              abi: campaignContractAbi,
+              functionName: 'withdraw',
+            }),
+        })
+      const maybeEstimatedGas = yield* Effect.tryPromise({
+        try: estimateGasForIntent,
+        catch: cause => mapActionError('submit transaction', cause, 'rpc'),
+      }).pipe(
+        Effect.map(estimated => Option.some((estimated * 12n) / 10n)),
+        Effect.catch(error =>
+          error.code === 'CONTRACT_REJECTED' ||
+          error.code === 'INSUFFICIENT_FUNDS'
+            ? Effect.fail(error)
+            : Effect.succeed(Option.none<bigint>()),
+        ),
+      )
+      const gasOverride = Option.match(maybeEstimatedGas, {
+        onNone: () => ({}),
+        onSome: gas => ({ gas }),
+      })
       const submitWrite = (): Promise<Hash> =>
         TransactionIntent.match(intent, {
           CreateCampaign: ({
@@ -747,6 +1008,7 @@ export const makeChainService = (config: AppConfig): ChainService => {
                 Number(challengeWindow),
               ],
               value: creationDeposit,
+              ...gasOverride,
             }),
           Contribute: ({ campaign, amount }) =>
             wallet.writeContract({
@@ -754,6 +1016,7 @@ export const makeChainService = (config: AppConfig): ChainService => {
               abi: campaignContractAbi,
               functionName: 'contribute',
               value: amount,
+              ...gasOverride,
             }),
           Deliver: ({ campaign, milestoneId, evidenceHash }) =>
             wallet.writeContract({
@@ -761,6 +1024,7 @@ export const makeChainService = (config: AppConfig): ChainService => {
               abi: campaignContractAbi,
               functionName: 'deliver',
               args: [milestoneId, evidenceHash],
+              ...gasOverride,
             }),
           Object: ({ campaign, milestoneId }) =>
             wallet.writeContract({
@@ -768,6 +1032,7 @@ export const makeChainService = (config: AppConfig): ChainService => {
               abi: campaignContractAbi,
               functionName: 'object',
               args: [milestoneId],
+              ...gasOverride,
             }),
           Release: ({ campaign, milestoneId }) =>
             wallet.writeContract({
@@ -775,24 +1040,28 @@ export const makeChainService = (config: AppConfig): ChainService => {
               abi: campaignContractAbi,
               functionName: 'release',
               args: [milestoneId],
+              ...gasOverride,
             }),
           Finalize: ({ campaign }) =>
             wallet.writeContract({
               address: campaign,
               abi: campaignContractAbi,
               functionName: 'finalizeOutcome',
+              ...gasOverride,
             }),
           ClaimRefund: ({ campaign }) =>
             wallet.writeContract({
               address: campaign,
               abi: campaignContractAbi,
               functionName: 'claimRefund',
+              ...gasOverride,
             }),
           Withdraw: ({ campaign }) =>
             wallet.writeContract({
               address: campaign,
               abi: campaignContractAbi,
               functionName: 'withdraw',
+              ...gasOverride,
             }),
         })
       const hash = yield* rpcEffect('submit transaction', submitWrite, 'wallet')
@@ -803,26 +1072,24 @@ export const makeChainService = (config: AppConfig): ChainService => {
     })
 
   const waitForReceipt: ChainService['waitForReceipt'] = hash =>
-    Effect.tryPromise({
-      try: () =>
-        publicClient.waitForTransactionReceipt({
-          hash,
-          pollingInterval: 2_000,
-          timeout: 300_000,
-        }),
-      catch: (cause: unknown): ActionError =>
-        /timed out|timeout|not found/i.test(inspectError(cause).text)
-          ? receiptPending('wait for transaction receipt')
-          : mapActionError('wait for transaction receipt', cause, 'rpc'),
-    }).pipe(
-      Effect.flatMap(receipt => parseTransactionReceipt(hash, receipt)),
-    )
+    Effect.gen(function* () {
+      const receipt = yield* Effect.tryPromise({
+        try: () =>
+          publicClient.waitForTransactionReceipt({
+            hash,
+            pollingInterval: config.chainId === 31337 ? 250 : 2_000,
+            timeout: 300_000,
+          }),
+        catch: (cause: unknown): ActionError =>
+          /timed out|timeout|not found/i.test(inspectError(cause).text)
+            ? receiptPending('wait for transaction receipt')
+            : mapActionError('wait for transaction receipt', cause, 'rpc'),
+      })
+      return yield* parseTransactionReceipt(hash, receipt)
+    })
 
   return {
-    readWallet: Effect.sync((): unknown =>
-      Reflect.get(window, 'ethereum'),
-    ).pipe(
-      Effect.map(decodeProvider),
+    readWallet: Effect.sync(() => selectInjectedProvider()).pipe(
       Effect.flatMap(maybeProvider =>
         Option.match(maybeProvider, {
           onNone: () => Effect.succeed(Option.none()),
@@ -850,10 +1117,18 @@ export const makeChainService = (config: AppConfig): ChainService => {
         'switch MetaMask network',
         async () => {
           try {
-            await provider.request({
-              method: 'wallet_switchEthereumChain',
-              params: [{ chainId: chainIdHex }],
+            const currentChain = await provider.request({
+              method: 'eth_chainId',
             })
+            if (
+              typeof currentChain !== 'string' ||
+              currentChain.toLowerCase() !== chainIdHex.toLowerCase()
+            ) {
+              await provider.request({
+                method: 'wallet_switchEthereumChain',
+                params: [{ chainId: chainIdHex }],
+              })
+            }
           } catch (cause) {
             if (!isMissingNetwork(cause)) {
               throw cause
@@ -873,10 +1148,18 @@ export const makeChainService = (config: AppConfig): ChainService => {
                 },
               ],
             })
-            await provider.request({
-              method: 'wallet_switchEthereumChain',
-              params: [{ chainId: chainIdHex }],
+            const currentChain = await provider.request({
+              method: 'eth_chainId',
             })
+            if (
+              typeof currentChain !== 'string' ||
+              currentChain.toLowerCase() !== chainIdHex.toLowerCase()
+            ) {
+              await provider.request({
+                method: 'wallet_switchEthereumChain',
+                params: [{ chainId: chainIdHex }],
+              })
+            }
           }
         },
         'wallet',
@@ -893,12 +1176,7 @@ export const makeChainService = (config: AppConfig): ChainService => {
         onSome: snapshot => Effect.succeed(snapshot),
       })
     }),
-    walletEvents: Effect.sync((): unknown =>
-      Reflect.get(window, 'ethereum'),
-    ).pipe(
-      Effect.flatMap((injected: unknown) =>
-        Effect.succeed(decodeProvider(injected)),
-      ),
+    walletEvents: Effect.sync(() => selectInjectedProvider()).pipe(
       Effect.map(maybeProvider =>
         Option.match(maybeProvider, {
           onNone: () => Stream.empty,
@@ -912,6 +1190,8 @@ export const makeChainService = (config: AppConfig): ChainService => {
     getCampaignDetail,
     submitTransaction,
     waitForReceipt,
+    hashEvidenceText: input =>
+      Effect.sync(() => EvidenceHash.make(keccak256(stringToBytes(input)))),
   }
 }
 
