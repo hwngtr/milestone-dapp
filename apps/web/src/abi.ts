@@ -24,7 +24,17 @@ export const campaignAbi = defineAbi([
   'function finalizeOutcome()',
   'function claimRefund()',
   'function withdraw()',
+  'event Contributed(address indexed donor, uint256 amount, uint256 totalRaised)',
   'event MilestoneDelivered(uint8 indexed milestoneId, bytes32 evidenceHash, uint64 windowEndsAt)',
+  'event MilestoneObjected(uint8 indexed milestoneId, address indexed donor, uint256 weight)',
+  'event MilestoneVetoed(uint8 indexed milestoneId, uint256 objectionWeight)',
+  'event CampaignCanceled(uint8 indexed milestoneId, uint256 refundableTotal)',
+  'event MilestoneReleased(uint8 indexed milestoneId, uint256 amount)',
+  'event RefundClaimed(address indexed donor, uint256 amount)',
+  'event Withdrawn(address indexed payee, uint256 amount)',
+  'event CampaignFailed(uint256 totalRaised)',
+  'event CampaignActivated(uint256 totalRaised)',
+  'event CampaignCompleted(uint256 totalPaidToCreator)',
 ])
 
 /** Human-readable CampaignFactory ABI shared only with the viem adapter. */

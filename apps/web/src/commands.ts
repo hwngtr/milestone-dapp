@@ -62,14 +62,16 @@ export const SwitchNetwork = Command.define('SwitchNetwork', {
 
 /** Loads factory deposit and the latest chain timestamp. */
 export const LoadFactoryInfo = Command.define('LoadFactoryInfo', {
+  args: { requestId: Schema.Number },
   messages: [Message.CompletedLoadFactoryInfo, Message.FailedLoadFactoryInfo],
-  execute: ChainService.pipe(
-    Effect.flatMap(chain => chain.getFactoryInfo),
-    Effect.map(info => Message.CompletedLoadFactoryInfo({ info })),
-    Effect.catch(error =>
-      Effect.succeed(Message.FailedLoadFactoryInfo({ error })),
+  execute: ({ requestId }) =>
+    ChainService.pipe(
+      Effect.flatMap(chain => chain.getFactoryInfo),
+      Effect.map(info => Message.CompletedLoadFactoryInfo({ requestId, info })),
+      Effect.catch(error =>
+        Effect.succeed(Message.FailedLoadFactoryInfo({ requestId, error })),
+      ),
     ),
-  ),
 })
 
 /** Loads campaign summaries from CampaignCreated logs. */
@@ -187,7 +189,21 @@ export const PersistTheme = Command.define('PersistTheme', {
   execute: ({ theme }) =>
     Effect.sync(() => {
       if (typeof document !== 'undefined') {
-        document.documentElement.dataset.theme = theme
+        const root = document.documentElement
+        const motionPref = root.dataset.motion
+        const reduceMotion =
+          motionPref === 'reduced' ||
+          (motionPref !== 'full' &&
+            typeof window !== 'undefined' &&
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+        if (!reduceMotion && typeof window !== 'undefined') {
+          root.classList.add('theme-transition')
+          window.setTimeout(() => {
+            root.classList.remove('theme-transition')
+          }, 260)
+        }
+        root.dataset.theme = theme
       }
       tryPersistTheme(theme)
       return Message.CompletedPersistTheme()

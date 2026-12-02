@@ -18,7 +18,6 @@ import {
   http,
   keccak256,
   parseAbi,
-  parseAbiItem,
   parseEventLogs,
   stringToBytes,
 } from 'viem'
@@ -26,11 +25,16 @@ import {
 import { campaignAbi, factoryAbi } from '../abi'
 import { ChainService } from '../chain'
 import type { AppConfig } from '../config'
-import { campaignStatusFromNumber, milestoneStatusFromNumber } from '../domain'
+import {
+  campaignStatusFromNumber,
+  formatEthCompact,
+  milestoneStatusFromNumber,
+} from '../domain'
 import { buildLogRanges } from '../log-ranges'
 import {
   type ActionError,
   Address,
+  CampaignActivityEvent,
   CampaignDetail,
   CampaignListing,
   CampaignSummary,
@@ -46,9 +50,6 @@ import {
 
 const campaignContractAbi = parseAbi(campaignAbi)
 const factoryContractAbi = parseAbi(factoryAbi)
-const milestoneDeliveredEvent = parseAbiItem(
-  'event MilestoneDelivered(uint8 indexed milestoneId, bytes32 evidenceHash, uint64 windowEndsAt)',
-)
 
 const ProviderSchema = Schema.declare(
   (input: unknown): input is EIP1193Provider =>
@@ -717,32 +718,172 @@ export const makeChainService = (config: AppConfig): ChainService => {
         return yield* Effect.fail(invalidResponse('read campaign detail'))
       }
 
-      const deliveryLogGroups = yield* Effect.forEach(
+      const campaignLogGroups = yield* Effect.forEach(
         buildLogRanges(
           maybeSummary.value.deploymentBlock,
           block.number,
           2_000n,
         ),
         range =>
-          rpcEffect('read milestone delivery logs', () =>
+          rpcEffect('read campaign logs', () =>
             publicClient.getLogs({
               address: campaign,
-              event: milestoneDeliveredEvent,
               ...range,
             }),
           ),
         { concurrency: 4 },
       )
+      const allCampaignLogs = EffectArray.flatMap(
+        campaignLogGroups,
+        logs => logs,
+      )
       const deliveries = yield* Effect.try({
         try: () =>
           parseEventLogs({
             abi: campaignContractAbi,
-            logs: EffectArray.flatMap(deliveryLogGroups, logs => logs),
+            logs: allCampaignLogs,
             eventName: 'MilestoneDelivered',
             strict: true,
           }),
         catch: () => invalidResponse('read milestone delivery logs'),
       })
+      const parsedActivityLogs = parseEventLogs({
+        abi: campaignContractAbi,
+        logs: allCampaignLogs,
+        strict: true,
+      })
+      const formatHexShort = (value: string): string =>
+        value.length > 10 ? `${value.slice(0, 6)}…${value.slice(-4)}` : value
+      const activity = parsedActivityLogs
+        .reduce<Array<CampaignActivityEvent>>((acc, event) => {
+          const maybeTxHash = decodeTransactionHash(event.transactionHash)
+          if (
+            Option.isNone(maybeTxHash) ||
+            event.blockNumber === null ||
+            event.logIndex === null
+          ) {
+            return acc
+          }
+          const id = `${event.blockNumber.toString()}-${event.logIndex}`
+          const blockNumber = event.blockNumber
+          const txHash = maybeTxHash.value
+          const formatMilestoneNum = (milestoneId: number): string =>
+            `M${String(milestoneId + 1).padStart(2, '0')}`
+          if (event.eventName === 'Contributed') {
+            acc.push(
+              CampaignActivityEvent.make({
+                id,
+                kind: 'Contributed',
+                summary: `${formatEthCompact(event.args.amount)} ETH by ${formatHexShort(event.args.donor)}`,
+                blockNumber,
+                txHash,
+              }),
+            )
+          } else if (event.eventName === 'MilestoneDelivered') {
+            acc.push(
+              CampaignActivityEvent.make({
+                id,
+                kind: 'Delivered',
+                summary: `${formatMilestoneNum(event.args.milestoneId)} evidence anchored`,
+                blockNumber,
+                txHash,
+              }),
+            )
+          } else if (event.eventName === 'MilestoneObjected') {
+            acc.push(
+              CampaignActivityEvent.make({
+                id,
+                kind: 'Objected',
+                summary: `${formatMilestoneNum(event.args.milestoneId)} · ${formatEthCompact(event.args.weight)} ETH by ${formatHexShort(event.args.donor)}`,
+                blockNumber,
+                txHash,
+              }),
+            )
+          } else if (event.eventName === 'MilestoneVetoed') {
+            acc.push(
+              CampaignActivityEvent.make({
+                id,
+                kind: 'Vetoed',
+                summary: `${formatMilestoneNum(event.args.milestoneId)} vetoed (${formatEthCompact(event.args.objectionWeight)} ETH)`,
+                blockNumber,
+                txHash,
+              }),
+            )
+          } else if (event.eventName === 'MilestoneReleased') {
+            acc.push(
+              CampaignActivityEvent.make({
+                id,
+                kind: 'Released',
+                summary: `${formatMilestoneNum(event.args.milestoneId)} · ${formatEthCompact(event.args.amount)} ETH credited`,
+                blockNumber,
+                txHash,
+              }),
+            )
+          } else if (event.eventName === 'CampaignActivated') {
+            acc.push(
+              CampaignActivityEvent.make({
+                id,
+                kind: 'Activated',
+                summary: `Goal met (${formatEthCompact(event.args.totalRaised)} ETH)`,
+                blockNumber,
+                txHash,
+              }),
+            )
+          } else if (event.eventName === 'CampaignFailed') {
+            acc.push(
+              CampaignActivityEvent.make({
+                id,
+                kind: 'Failed',
+                summary: `Deadline missed (${formatEthCompact(event.args.totalRaised)} ETH)`,
+                blockNumber,
+                txHash,
+              }),
+            )
+          } else if (event.eventName === 'CampaignCanceled') {
+            acc.push(
+              CampaignActivityEvent.make({
+                id,
+                kind: 'Canceled',
+                summary: `${formatMilestoneNum(event.args.milestoneId)} vetoed · ${formatEthCompact(event.args.refundableTotal)} ETH refundable`,
+                blockNumber,
+                txHash,
+              }),
+            )
+          } else if (event.eventName === 'CampaignCompleted') {
+            acc.push(
+              CampaignActivityEvent.make({
+                id,
+                kind: 'Completed',
+                summary: `All milestones released (${formatEthCompact(event.args.totalPaidToCreator)} ETH)`,
+                blockNumber,
+                txHash,
+              }),
+            )
+          } else if (event.eventName === 'RefundClaimed') {
+            acc.push(
+              CampaignActivityEvent.make({
+                id,
+                kind: 'Refunded',
+                summary: `${formatEthCompact(event.args.amount)} ETH to ${formatHexShort(event.args.donor)}`,
+                blockNumber,
+                txHash,
+              }),
+            )
+          } else if (event.eventName === 'Withdrawn') {
+            acc.push(
+              CampaignActivityEvent.make({
+                id,
+                kind: 'Withdrawn',
+                summary: `${formatEthCompact(event.args.amount)} ETH to ${formatHexShort(event.args.payee)}`,
+                blockNumber,
+                txHash,
+              }),
+            )
+          }
+          return acc
+        }, [])
+        .reverse()
+        .slice(0, 12)
 
       const donorContribution = yield* Option.match(maybeAccount, {
         onNone: () => Effect.succeed(0n),
@@ -836,6 +977,7 @@ export const makeChainService = (config: AppConfig): ChainService => {
         creatorWithdrawableAmount,
         chainTimestamp: block.timestamp,
         milestones,
+        activity,
       })
     })
 

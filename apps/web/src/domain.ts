@@ -746,3 +746,113 @@ export const stepProofId = (
   )
   return proofStepOrder[clamped] ?? 'contribute'
 }
+
+/** Projected impact of the connected donor objecting to a milestone. */
+export interface VetoImpactPreview {
+  readonly donorWeight: bigint
+  readonly currentPercent: number
+  readonly projectedPercent: number
+  readonly triggersVeto: boolean
+}
+
+/**
+ * Computes how much the connected donor's objection would shift a milestone's veto weight.
+ */
+export const vetoImpactPreview = (
+  detail: CampaignDetail,
+  milestone: Milestone,
+): Option.Option<VetoImpactPreview> => {
+  if (
+    detail.donorContribution <= 0n ||
+    milestone.donorObjected ||
+    detail.totalRaised <= 0n ||
+    milestone.quorum <= 0n
+  ) {
+    return Option.none()
+  }
+  const currentPercent = Math.min(
+    100,
+    Number((milestone.objectionWeight * 100n) / detail.totalRaised),
+  )
+  const projectedWeight = milestone.objectionWeight + detail.donorContribution
+  const projectedPercent = Math.min(
+    100,
+    Number((projectedWeight * 100n) / detail.totalRaised),
+  )
+  return Option.some({
+    donorWeight: detail.donorContribution,
+    currentPercent,
+    projectedPercent,
+    triggersVeto: projectedWeight >= milestone.quorum,
+  })
+}
+
+/**
+ * Computes elapsed percentage (`0..100`) of a milestone's challenge window at `nowTimestamp`.
+ */
+export const challengeWindowElapsedPercent = (
+  milestone: Milestone,
+  nowTimestamp: bigint,
+): number => {
+  if (
+    milestone.status._tag !== 'ChallengeWindow' ||
+    milestone.windowEndsAt <= milestone.deliveredAt
+  ) {
+    return 0
+  }
+  if (nowTimestamp <= milestone.deliveredAt) {
+    return 0
+  }
+  if (nowTimestamp >= milestone.windowEndsAt) {
+    return 100
+  }
+  const duration = milestone.windowEndsAt - milestone.deliveredAt
+  const elapsed = nowTimestamp - milestone.deliveredAt
+  return Math.min(100, Math.max(0, Number((elapsed * 100n) / duration)))
+}
+
+/** Vault balance split rendered by the campaign hero split bar. */
+export interface VaultSplit {
+  readonly totalEthWei: bigint
+  readonly inEscrowWei: bigint
+  readonly creatorCreditWei: bigint
+  readonly refundableWei: bigint
+  readonly lockedDepositWei: bigint
+  readonly inEscrowPercent: number
+  readonly creatorCreditPercent: number
+  readonly refundablePercent: number
+  readonly lockedDepositPercent: number
+}
+
+/**
+ * Splits total contract balance into Escrow, Creator Credit, Refundable, and Locked Deposit shares.
+ */
+export const vaultSplit = (detail: CampaignDetail): VaultSplit => {
+  const status = effectiveCampaignStatus(detail)._tag
+  const isRefundable = status === 'Failed' || status === 'Canceled'
+  const creatorCreditWei = detail.creatorWithdrawableAmount
+  const refundableWei = isRefundable ? detail.totalRaised : 0n
+  const inEscrowWei = isRefundable
+    ? 0n
+    : detail.totalRaised > creatorCreditWei
+      ? detail.totalRaised - creatorCreditWei
+      : 0n
+  const lockedDepositWei = detail.lockedDeposit
+  const totalEthWei =
+    inEscrowWei + creatorCreditWei + refundableWei + lockedDepositWei
+  const pct = (part: bigint): number =>
+    totalEthWei <= 0n || part <= 0n
+      ? 0
+      : Math.max(2, Math.min(100, Number((part * 100n) / totalEthWei)))
+  return {
+    totalEthWei,
+    inEscrowWei,
+    creatorCreditWei,
+    refundableWei,
+    lockedDepositWei,
+    inEscrowPercent: pct(inEscrowWei),
+    creatorCreditPercent: pct(creatorCreditWei),
+    refundablePercent: pct(refundableWei),
+    lockedDepositPercent: pct(lockedDepositWei),
+  }
+}

@@ -24,9 +24,12 @@ import {
   WaitForReceipt,
 } from './commands'
 import {
+  challengeWindowElapsedPercent,
   effectiveCampaignStatus,
   formatDeadlineInput,
   isWriteLocked,
+  vaultSplit,
+  vetoImpactPreview,
 } from './domain'
 import {
   type Message as RootMessage,
@@ -39,6 +42,9 @@ import {
   type ActionError,
   CampaignDetailState,
   CopyFeedback,
+  FactoryInfo,
+  FactoryInfoState,
+  FormError,
   TransactionIntent,
   TransactionReceipt,
   TransactionState,
@@ -60,6 +66,13 @@ const rpcFailure: ActionError = {
   retryable: true,
 }
 
+const factoryReadFailure: ActionError = {
+  operation: 'read factory info',
+  code: 'RPC_UNAVAILABLE',
+  message: 'Factory data could not be read.',
+  retryable: true,
+}
+
 const futureDeadline = new Date(
   Number((testData.factoryInfo.chainTimestamp + 172_800n) * 1000n),
 )
@@ -74,10 +87,12 @@ describe('root update', () => {
   test('init starts wallet, campaign, and factory reads', () => {
     const result = init(testData.config)
     expect(result.model.campaigns._tag).toBe('Loading')
-    expect(result.commands?.map(command => command.name)).toEqual([
-      'ReadWallet',
-      'LoadCampaigns',
-      'LoadFactoryInfo',
+    expect(result.model.factoryInfo._tag).toBe('Loading')
+    expect(result.model.factoryInfoRequestId).toBe(1)
+    expect(result.commands?.map(({ name, args }) => ({ name, args }))).toEqual([
+      { name: 'ReadWallet', args: { requestId: 1 } },
+      { name: 'LoadCampaigns', args: { requestId: 1 } },
+      { name: 'LoadFactoryInfo', args: { requestId: 1 } },
     ])
   })
 
@@ -355,7 +370,7 @@ describe('root update', () => {
       message(Message.ClickedRefreshCampaigns()),
       Command.expectExact(
         LoadCampaigns,
-        LoadFactoryInfo,
+        LoadFactoryInfo({ requestId: 2 }),
         LoadCampaignDetail({
           campaign: testData.campaignSummary.address,
           requestId: 5,
@@ -365,6 +380,8 @@ describe('root update', () => {
       model(current => {
         expect(current.detailRequestId).toBe(5)
         expect(current.campaigns._tag).toBe('Loading')
+        expect(current.factoryInfoRequestId).toBe(2)
+        expect(current.factoryInfo._tag).toBe('Loading')
       }),
       Command.resolveAllExact(
         [
@@ -375,8 +392,9 @@ describe('root update', () => {
           }),
         ],
         [
-          LoadFactoryInfo,
+          LoadFactoryInfo({ requestId: 2 }),
           Message.CompletedLoadFactoryInfo({
+            requestId: 2,
             info: testData.factoryInfo,
           }),
         ],
@@ -395,8 +413,95 @@ describe('root update', () => {
       ),
       model(current => {
         expect(current.campaignDetail._tag).toBe('Ready')
+        expect(current.factoryInfo._tag).toBe('Ready')
       }),
     )
+  })
+
+  test('a late factory response cannot replace data from a newer read', () => {
+    const refreshedInfo = FactoryInfo.make({
+      ...testData.factoryInfo,
+      chainTimestamp: testData.factoryInfo.chainTimestamp + 60n,
+    })
+    const refreshed = update(
+      testData.initialModel,
+      Message.ClickedRefreshCampaigns(),
+    )
+    const loadedStale = update(
+      refreshed.model,
+      Message.CompletedLoadFactoryInfo({
+        requestId: 1,
+        info: testData.factoryInfo,
+      }),
+    )
+    const loadedRefreshed = update(
+      loadedStale.model,
+      Message.CompletedLoadFactoryInfo({ requestId: 2, info: refreshedInfo }),
+    )
+    const duplicate = update(
+      loadedRefreshed.model,
+      Message.FailedLoadFactoryInfo({
+        requestId: 2,
+        error: factoryReadFailure,
+      }),
+    )
+
+    expect(refreshed.model.factoryInfo).toEqual(FactoryInfoState.Loading())
+    expect(loadedStale.model.factoryInfo).toEqual(FactoryInfoState.Loading())
+    expect(loadedStale.model.factoryInfoRequestId).toBe(2)
+    expect(loadedRefreshed.model.factoryInfo).toEqual(
+      FactoryInfoState.Ready({ info: refreshedInfo }),
+    )
+    expect(duplicate.model.factoryInfo).toEqual(
+      FactoryInfoState.Ready({ info: refreshedInfo }),
+    )
+  })
+
+  test('a factory read failure does not replace form validation state', () => {
+    const validationError = FormError.make({
+      field: 'title',
+      message: 'Enter a campaign title.',
+    })
+    const modelWithValidationError = modifyFields(testData.initialModel, {
+      createForm: form =>
+        modifyFields(form, {
+          maybeError: () => Option.some(validationError),
+        }),
+    })
+    const result = update(
+      modelWithValidationError,
+      Message.FailedLoadFactoryInfo({
+        requestId: 1,
+        error: factoryReadFailure,
+      }),
+    )
+
+    expect(result.model.createForm.maybeError).toEqual(
+      Option.some(validationError),
+    )
+    expect(result.model.factoryInfo).toEqual(
+      FactoryInfoState.Failed({ error: factoryReadFailure }),
+    )
+  })
+
+  test('creation submit and deadline presets wait for ready factory data', () => {
+    const modelWithDeadline = modifyFields(testData.initialModel, {
+      createForm: form =>
+        modifyFields(form, { deadline: () => 'unchanged deadline' }),
+    })
+    const submitted = update(
+      modelWithDeadline,
+      Message.SubmittedCreateCampaign(),
+    )
+    const preset = update(
+      submitted.model,
+      Message.AppliedDeadlinePreset({ days: 7 }),
+    )
+
+    expect(submitted.commands).toBeUndefined()
+    expect(preset.commands).toBeUndefined()
+    expect(preset.model.createForm.deadline).toBe('unchanged deadline')
+    expect(preset.model.createForm.maybeError).toEqual(Option.none())
   })
 
   test('invalid contribution input shows a field error without a write', () => {
@@ -737,8 +842,9 @@ describe('root update', () => {
           }),
         ],
         [
-          LoadFactoryInfo,
+          LoadFactoryInfo({ requestId: 2 }),
           Message.CompletedLoadFactoryInfo({
+            requestId: 2,
             info: testData.factoryInfo,
           }),
         ],
@@ -785,8 +891,9 @@ describe('root update', () => {
           }),
         ],
         [
-          LoadFactoryInfo,
+          LoadFactoryInfo({ requestId: 2 }),
           Message.CompletedLoadFactoryInfo({
+            requestId: 2,
             info: testData.factoryInfo,
           }),
         ],
@@ -1445,8 +1552,9 @@ describe('root update', () => {
           }),
         ],
         [
-          LoadFactoryInfo,
+          LoadFactoryInfo({ requestId: 2 }),
           Message.CompletedLoadFactoryInfo({
+            requestId: 2,
             info: testData.factoryInfo,
           }),
         ],
@@ -1487,8 +1595,9 @@ describe('root update', () => {
           }),
         ],
         [
-          LoadFactoryInfo,
+          LoadFactoryInfo({ requestId: 2 }),
           Message.CompletedLoadFactoryInfo({
+            requestId: 2,
             info: testData.factoryInfo,
           }),
         ],
@@ -1633,5 +1742,80 @@ describe('root update', () => {
     ).toBe(false)
     expect(refresh.model.campaignDetail._tag).toBe('Loading')
     expect(completed.model.campaignDetail._tag).toBe('Ready')
+  })
+
+  test('display clock ticks up to 15s cap and resets on fresh detail load', () => {
+    let current = testData.fundingModel
+    for (let i = 0; i < 20; i += 1) {
+      current = update(current, Message.TickedDisplayClock()).model
+    }
+    expect(current.displayClockOffsetSec).toBe(15)
+
+    const reloaded = update(
+      current,
+      Message.CompletedLoadCampaignDetail({
+        address: testData.campaignSummary.address,
+        requestId: current.detailRequestId,
+        detail: testData.fundingDetail,
+      }),
+    )
+    expect(reloaded.model.displayClockOffsetSec).toBe(0)
+  })
+
+  test('hovering a milestone updates maybeHighlightedMilestoneId and clears on leave', () => {
+    const hovered = update(
+      testData.fundingModel,
+      Message.HoveredMilestone({ maybeMilestoneId: Option.some(1) }),
+    )
+    expect(hovered.model.maybeHighlightedMilestoneId).toEqual(Option.some(1))
+
+    const cleared = update(
+      hovered.model,
+      Message.HoveredMilestone({ maybeMilestoneId: Option.none() }),
+    )
+    expect(cleared.model.maybeHighlightedMilestoneId).toEqual(Option.none())
+  })
+
+  test('vetoImpactPreview computes post-objection share and veto trigger', () => {
+    const milestone = testData.activeDetail.milestones[1]
+    if (milestone === undefined) {
+      throw new Error('Expected active challenge-window milestone fixture')
+    }
+    const maybePreview = vetoImpactPreview(testData.activeDetail, milestone)
+    expect(Option.isSome(maybePreview)).toBe(true)
+    if (Option.isSome(maybePreview)) {
+      const projectedWeight =
+        milestone.objectionWeight + testData.activeDetail.donorContribution
+      expect(maybePreview.value.donorWeight).toBe(
+        testData.activeDetail.donorContribution,
+      )
+      expect(maybePreview.value.triggersVeto).toBe(
+        projectedWeight >= milestone.quorum,
+      )
+    }
+  })
+
+  test('challengeWindowElapsedPercent clamps elapsed fraction between 0 and 100', () => {
+    const milestone = testData.activeDetail.milestones[1]
+    if (milestone === undefined) {
+      throw new Error('Expected active challenge-window milestone fixture')
+    }
+    const midNow =
+      milestone.deliveredAt + testData.activeDetail.challengeWindow / 2n
+    expect(challengeWindowElapsedPercent(milestone, midNow)).toBe(50)
+    expect(
+      challengeWindowElapsedPercent(milestone, milestone.windowEndsAt + 100n),
+    ).toBe(100)
+  })
+
+  test('vaultSplit partitions contract funds without double-counting', () => {
+    const split = vaultSplit(testData.activeDetail)
+    expect(split.totalEthWei).toBe(
+      split.inEscrowWei +
+        split.creatorCreditWei +
+        split.refundableWei +
+        split.lockedDepositWei,
+    )
+    expect(split.totalEthWei).toBeGreaterThan(0n)
   })
 })

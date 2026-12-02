@@ -63,6 +63,22 @@ export const subscriptions = Subscription.make<
           : Stream.empty,
     },
   ),
+  displayClock: entry(
+    {
+      maybeSelectedAddress: Schema.Option(Address),
+    },
+    {
+      modelToDependencies: model => ({
+        maybeSelectedAddress: model.maybeSelectedAddress,
+      }),
+      dependenciesToStream: ({ maybeSelectedAddress }) =>
+        Option.isSome(maybeSelectedAddress)
+          ? Stream.tick('1 second').pipe(
+              Stream.as(Message.TickedDisplayClock()),
+            )
+          : Stream.empty,
+    },
+  ),
   hotkeys: entry(
     {},
     {

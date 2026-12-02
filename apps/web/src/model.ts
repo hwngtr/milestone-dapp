@@ -124,6 +124,29 @@ export const Milestone = Schema.Struct({
 /** Complete milestone data rendered in campaign detail. */
 export type Milestone = typeof Milestone.Type
 
+/** One decoded on-chain event belonging to a campaign's activity ledger. */
+export const CampaignActivityEvent = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.Literals([
+    'Contributed',
+    'Delivered',
+    'Objected',
+    'Vetoed',
+    'Released',
+    'Activated',
+    'Failed',
+    'Canceled',
+    'Completed',
+    'Refunded',
+    'Withdrawn',
+  ]),
+  summary: Schema.String,
+  blockNumber: Schema.BigIntFromString,
+  txHash: TransactionHash,
+})
+/** Decoded on-chain campaign lifecycle event. */
+export type CampaignActivityEvent = typeof CampaignActivityEvent.Type
+
 /** Campaign detail assembled at the latest chain block. */
 export const CampaignDetail = Schema.Struct({
   summary: CampaignSummary,
@@ -135,6 +158,7 @@ export const CampaignDetail = Schema.Struct({
   creatorWithdrawableAmount: Schema.BigIntFromString,
   chainTimestamp: Schema.BigIntFromString,
   milestones: Schema.Array(Milestone),
+  activity: Schema.Array(CampaignActivityEvent),
 })
 /** Chain-backed campaign detail with the timestamp used for status derivation. */
 export type CampaignDetail = typeof CampaignDetail.Type
@@ -156,6 +180,15 @@ export const FactoryInfo = Schema.Struct({
 })
 /** Network context needed to validate and submit campaign creation. */
 export type FactoryInfo = typeof FactoryInfo.Type
+
+/** Tracks whether factory deposit and chain time are ready for campaign creation. */
+export const FactoryInfoState = defineTaggedUnion({
+  Loading: {},
+  Ready: { info: FactoryInfo },
+  Failed: { error: ActionError },
+})
+/** Factory read state owned by the root Model. */
+export type FactoryInfoState = typeof FactoryInfoState.Type
 
 /** Validation failure attached to one form field. */
 export const FormError = Schema.Struct({
@@ -342,6 +375,8 @@ export const Model = Schema.Struct({
   walletRequestId: Schema.Number,
   campaigns: CampaignListState,
   campaignRequestId: Schema.Number,
+  factoryInfo: FactoryInfoState,
+  factoryInfoRequestId: Schema.Number,
   maybeSelectedAddress: Schema.Option(Address),
   detailRequestId: Schema.Number,
   campaignDetail: CampaignDetailState,
@@ -351,7 +386,6 @@ export const Model = Schema.Struct({
   evidenceDrafts: Schema.Array(EvidenceDraft),
   transaction: TransactionState,
   transactionRequestId: Schema.Number,
-  maybeFactoryInfo: Schema.Option(FactoryInfo),
   theme: SurfaceTheme,
   motion: MotionPreference,
   audioEnabled: Schema.Boolean,
@@ -361,6 +395,8 @@ export const Model = Schema.Struct({
   proofStep: ProofStepId,
   copyFeedback: Schema.Option(CopyFeedback),
   evidenceNoteDrafts: Schema.Array(EvidenceNoteDraft),
+  displayClockOffsetSec: Schema.Number,
+  maybeHighlightedMilestoneId: Schema.Option(Schema.Number),
 })
 /** Single mutable state owner for the Milestone web application. */
 export type Model = typeof Model.Type

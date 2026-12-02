@@ -32,6 +32,16 @@ export const transactionIntentCopy = (intent: TransactionIntentValue): string =>
 export const shortHash = (hash: `0x${string}`): string =>
   `${hash.slice(0, 10)}…${hash.slice(-8)}`
 
+/** Renders four 12px decorative corner brackets for sharp architectural frames. */
+export const cornerBrackets = (
+  h: HtmlBuilder<MessageType>,
+): ReadonlyArray<Html> => [
+  h.span([h.Class('corner-bracket cb-tl'), h.AriaHidden(true)]),
+  h.span([h.Class('corner-bracket cb-tr'), h.AriaHidden(true)]),
+  h.span([h.Class('corner-bracket cb-bl'), h.AriaHidden(true)]),
+  h.span([h.Class('corner-bracket cb-br'), h.AriaHidden(true)]),
+]
+
 /** Returns the validation message for one form field. */
 export const errorText = (
   maybeError: Option.Option<FormError>,
@@ -147,15 +157,43 @@ export const holdActionButton = (
     ],
   )
 
-/** Renders the objection quorum bar and percentage caption for a ChallengeWindow milestone. */
+/** Renders the objection quorum bar (with 50% threshold tick) and optional challenge-window elapsed rail. */
 export const quorumMeterView = (
   milestone: MilestoneValue,
   h: HtmlBuilder<MessageType>,
+  elapsedPercent?: number,
 ): Html => {
   const percent = quorumPercent(milestone.objectionWeight, milestone.quorum)
   return h.div(
     [h.Class('quorum-meter')],
     [
+      elapsedPercent !== undefined
+        ? h.div(
+            [h.Class('window-elapsed-wrap')],
+            [
+              h.div(
+                [
+                  h.Class('window-elapsed-bar'),
+                  h.Role('progressbar'),
+                  h.AriaLabel('Challenge window elapsed'),
+                  h.AriaValuemin(0),
+                  h.AriaValuemax(100),
+                  h.AriaValuenow(elapsedPercent),
+                ],
+                [
+                  h.div([
+                    h.Class('window-elapsed-fill'),
+                    h.Style({ transform: `scaleX(${elapsedPercent / 100})` }),
+                  ]),
+                ],
+              ),
+              h.span(
+                [h.Class('quorum-caption')],
+                [`Window elapsed ${elapsedPercent}%`],
+              ),
+            ],
+          )
+        : h.empty,
       h.div(
         [
           h.Class('quorum-bar'),
@@ -170,6 +208,7 @@ export const quorumMeterView = (
             h.Class('quorum-bar-fill'),
             h.Style({ transform: `scaleX(${percent / 100})` }),
           ]),
+          h.span([h.Class('quorum-threshold'), h.AriaHidden(true)]),
         ],
       ),
       h.p(

@@ -77,9 +77,11 @@ export const Message = defineMessageUnion({
   ClickedClaimRefund: { campaign: Address },
   ClickedWithdraw: { campaign: Address },
   CompletedLoadFactoryInfo: {
+    requestId: Schema.Number,
     info: FactoryInfo,
   },
   FailedLoadFactoryInfo: {
+    requestId: Schema.Number,
     error: ActionError,
   },
   CompletedSubmitTransaction: {
@@ -137,6 +139,8 @@ export const Message = defineMessageUnion({
     milestoneId: Schema.Number,
     hash: EvidenceHash,
   },
+  TickedDisplayClock: {},
+  HoveredMilestone: { maybeMilestoneId: Schema.Option(Schema.Number) },
   CompletedMountDotGrid: {},
   CompletedMountEscrowStage: {},
   CompletedMountHoldConfirm: {},

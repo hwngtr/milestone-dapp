@@ -51,6 +51,7 @@ import {
   Model as DomainModel,
   EvidenceDraft,
   EvidenceNoteDraft,
+  FactoryInfoState,
   FormError,
   type Milestone,
   TransactionIntent,
@@ -134,13 +135,19 @@ const startWalletRead = (model: Model): UpdateReturn => {
 }
 
 const startCampaignReads = (model: Model): UpdateReturn => {
-  const requestId = model.campaignRequestId + 1
+  const campaignRequestId = model.campaignRequestId + 1
+  const factoryInfoRequestId = model.factoryInfoRequestId + 1
   return {
     model: modifyFields(model, {
-      campaignRequestId: () => requestId,
+      campaignRequestId: () => campaignRequestId,
       campaigns: () => CampaignListState.Loading(),
+      factoryInfoRequestId: () => factoryInfoRequestId,
+      factoryInfo: () => FactoryInfoState.Loading(),
     }),
-    commands: [LoadCampaigns({ requestId }), LoadFactoryInfo()],
+    commands: [
+      LoadCampaigns({ requestId: campaignRequestId }),
+      LoadFactoryInfo({ requestId: factoryInfoRequestId }),
+    ],
   }
 }
 
@@ -239,6 +246,8 @@ const closeCampaignDetail = (model: Model): Model =>
     maybeSelectedAddress: () => Option.none(),
     detailRequestId: id => id + 1,
     campaignDetail: () => CampaignDetailState.Idle(),
+    displayClockOffsetSec: () => 0,
+    maybeHighlightedMilestoneId: () => Option.none(),
     contributionInput: () => '',
     maybeContributionError: () => Option.none(),
     evidenceDrafts: () => [],
@@ -250,6 +259,8 @@ const selectCampaign = (model: Model, address: CampaignAddress): UpdateReturn =>
     modifyFields(model, {
       maybeSelectedAddress: () => Option.some(address),
       campaignDetail: () => CampaignDetailState.Loading(),
+      displayClockOffsetSec: () => 0,
+      maybeHighlightedMilestoneId: () => Option.none(),
       contributionInput: () => '',
       maybeContributionError: () => Option.none(),
       evidenceDrafts: () => [],
@@ -331,6 +342,10 @@ const isCurrentTransactionRequest = (
   model: Model,
   requestId: number,
 ): boolean => requestId === model.transactionRequestId
+
+const canAcceptFactoryInfoResult = (model: Model, requestId: number): boolean =>
+  requestId === model.factoryInfoRequestId &&
+  model.factoryInfo._tag === 'Loading'
 
 const canAcceptWalletResult = (model: Model, requestId: number): boolean =>
   isCurrentWalletRequest(model, requestId) &&
@@ -459,6 +474,7 @@ export const update = (model: Model, message: Message) =>
                 model: modifyFields(model, {
                   campaignDetail: () => CampaignDetailState.Ready({ detail }),
                   maybeContributionError: () => Option.none(),
+                  displayClockOffsetSec: () => 0,
                   proofStep: currentStep =>
                     CampaignDetailState.match(model.campaignDetail, {
                       Idle: () => proofStepForDetail(detail),
@@ -566,25 +582,19 @@ export const update = (model: Model, message: Message) =>
       if (isWriteLocked(model.transaction)) {
         return { model }
       }
-      if (Option.isNone(connectedWriteAccount(model))) {
-        return {
-          model: setCreateFormError(model, {
-            field: 'form',
-            message: walletRequiredMessage(model.networkName),
-          }),
-        }
-      }
-      return Option.match(model.maybeFactoryInfo, {
-        onNone: () => ({
-          model: setCreateFormError(model, {
-            field: 'form',
-            message:
-              'Factory data is not ready. Wait for the network read, then retry.',
-          }),
-          commands: [LoadFactoryInfo()],
-        }),
-        onSome: info =>
-          CreateCampaignValidation.match(
+      return FactoryInfoState.match(model.factoryInfo, {
+        Loading: () => ({ model }),
+        Failed: () => ({ model }),
+        Ready: ({ info }) => {
+          if (Option.isNone(connectedWriteAccount(model))) {
+            return {
+              model: setCreateFormError(model, {
+                field: 'form',
+                message: walletRequiredMessage(model.networkName),
+              }),
+            }
+          }
+          return CreateCampaignValidation.match(
             validateCreateForm(model.createForm, info),
             {
               Invalid: ({ error }) => ({
@@ -594,12 +604,15 @@ export const update = (model: Model, message: Message) =>
                 startTransaction(
                   modifyFields(model, {
                     createForm: form =>
-                      modifyFields(form, { maybeError: () => Option.none() }),
+                      modifyFields(form, {
+                        maybeError: () => Option.none(),
+                      }),
                   }),
                   intent,
                 ),
             },
-          ),
+          )
+        },
       })
     },
     UpdatedContribution: ({ value }) => ({
@@ -758,17 +771,22 @@ export const update = (model: Model, message: Message) =>
       ),
     ClickedWithdraw: ({ campaign }) =>
       startCampaignTransaction(model, TransactionIntent.Withdraw({ campaign })),
-    CompletedLoadFactoryInfo: ({ info }) => ({
-      model: modifyFields(model, {
-        maybeFactoryInfo: () => Option.some(info),
-      }),
-    }),
-    FailedLoadFactoryInfo: ({ error }) => ({
-      model: setCreateFormError(model, {
-        field: 'form',
-        message: error.message,
-      }),
-    }),
+    CompletedLoadFactoryInfo: ({ requestId, info }) =>
+      canAcceptFactoryInfoResult(model, requestId)
+        ? {
+            model: modifyFields(model, {
+              factoryInfo: () => FactoryInfoState.Ready({ info }),
+            }),
+          }
+        : { model },
+    FailedLoadFactoryInfo: ({ requestId, error }) =>
+      canAcceptFactoryInfoResult(model, requestId)
+        ? {
+            model: modifyFields(model, {
+              factoryInfo: () => FactoryInfoState.Failed({ error }),
+            }),
+          }
+        : { model },
     CompletedSubmitTransaction: ({ requestId, intent, hash }) => {
       if (
         !isCurrentTransactionRequest(model, requestId) ||
@@ -1049,9 +1067,10 @@ export const update = (model: Model, message: Message) =>
     AppliedDeadlinePreset: ({ days }) =>
       isCreateFormLocked(model)
         ? { model }
-        : Option.match(model.maybeFactoryInfo, {
-            onNone: () => ({ model }),
-            onSome: info => ({
+        : FactoryInfoState.match(model.factoryInfo, {
+            Loading: () => ({ model }),
+            Failed: () => ({ model }),
+            Ready: ({ info }) => ({
               model: modifyFields(model, {
                 createForm: form =>
                   modifyFields(form, {
@@ -1094,6 +1113,16 @@ export const update = (model: Model, message: Message) =>
         }),
       ),
     }),
+    TickedDisplayClock: () => ({
+      model: modifyFields(model, {
+        displayClockOffsetSec: current => Math.min(15, current + 1),
+      }),
+    }),
+    HoveredMilestone: ({ maybeMilestoneId }) => ({
+      model: modifyFields(model, {
+        maybeHighlightedMilestoneId: () => maybeMilestoneId,
+      }),
+    }),
     CompletedMountDotGrid: () => ({ model }),
     CompletedMountEscrowStage: () => ({ model }),
     CompletedMountHoldConfirm: () => ({ model }),
@@ -1113,6 +1142,8 @@ export const init = (config: AppConfig): UpdateReturn => ({
     walletRequestId: 1,
     campaigns: CampaignListState.Loading(),
     campaignRequestId: 1,
+    factoryInfo: FactoryInfoState.Loading(),
+    factoryInfoRequestId: 1,
     maybeSelectedAddress: Option.none(),
     detailRequestId: 0,
     campaignDetail: CampaignDetailState.Idle(),
@@ -1122,7 +1153,6 @@ export const init = (config: AppConfig): UpdateReturn => ({
     evidenceDrafts: [],
     transaction: TransactionState.Idle(),
     transactionRequestId: 0,
-    maybeFactoryInfo: Option.none(),
     theme: 'dark',
     motion: 'auto',
     audioEnabled: true,
@@ -1132,11 +1162,13 @@ export const init = (config: AppConfig): UpdateReturn => ({
     proofStep: 'contribute',
     copyFeedback: Option.none(),
     evidenceNoteDrafts: [],
+    displayClockOffsetSec: 0,
+    maybeHighlightedMilestoneId: Option.none(),
   },
   commands: [
     ReadWallet({ requestId: 1 }),
     LoadCampaigns({ requestId: 1 }),
-    LoadFactoryInfo(),
+    LoadFactoryInfo({ requestId: 1 }),
   ],
 })
 

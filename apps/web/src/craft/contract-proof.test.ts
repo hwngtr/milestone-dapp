@@ -229,6 +229,7 @@ describe('invariantSummaryItems', () => {
           donorObjected: false,
         }),
       ],
+      activity: [],
     })
 
     expect(invariantSummaryItems(Option.some(detail))).toEqual([

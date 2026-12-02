@@ -287,10 +287,7 @@ describe('submit transaction account boundary', () => {
       }
       if (method === 'eth_getTransactionReceipt') {
         return {
-          result:
-            options.receipt === undefined
-              ? null
-              : options.receipt,
+          result: options.receipt === undefined ? null : options.receipt,
         }
       }
       return { error: { code: -32601, message: `Unexpected method ${method}` } }

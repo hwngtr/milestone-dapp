@@ -46,6 +46,7 @@ import {
   CampaignDetailState,
   CampaignListState,
   CampaignStatus,
+  FactoryInfoState,
   TransactionIntent,
   TransactionReceipt,
   TransactionState,
@@ -142,9 +143,55 @@ describe('application view', () => {
       resolveShellMounts(),
       expect(text('Milestone')).toExist(),
       expect(role('button', { name: 'Connect wallet' })).toExist(),
+      expect(role('button', { name: '+7d' })).not.toExist(),
       expect(label('Title')).toExist(),
       expect(label('Goal in ETH')).toExist(),
       expect(text('Campaign ledger')).toExist(),
+    )
+  })
+
+  test('shows factory read failure and retries through ledger refresh', () => {
+    const factoryReadFailure: ActionError = {
+      operation: 'read factory info',
+      code: 'RPC_UNAVAILABLE',
+      message: 'Factory data could not be read.',
+      retryable: true,
+    }
+
+    scene(
+      { update, view },
+      given(
+        modifyFields(testData.initialModel, {
+          campaigns: () => CampaignListState.Ready({ campaigns: [] }),
+          factoryInfo: () =>
+            FactoryInfoState.Failed({ error: factoryReadFailure }),
+        }),
+      ),
+      resolveShellMounts(),
+      expect(text(factoryReadFailure.message)).toExist(),
+      expect(role('button', { name: 'Retry factory read' })).toBeEnabled(),
+      expect(role('button', { name: '+7d' })).not.toExist(),
+      expect(role('button', { name: 'Refresh' })).toBeEnabled(),
+      click(role('button', { name: 'Refresh' })),
+      Command.expectExact(
+        LoadCampaigns({ requestId: 2 }),
+        LoadFactoryInfo({ requestId: 2 }),
+      ),
+      Command.resolveAllExact(
+        [
+          LoadCampaigns({ requestId: 2 }),
+          Message.CompletedLoadCampaigns({ requestId: 2, campaigns: [] }),
+        ],
+        [
+          LoadFactoryInfo({ requestId: 2 }),
+          Message.CompletedLoadFactoryInfo({
+            requestId: 2,
+            info: testData.factoryInfo,
+          }),
+        ],
+      ),
+      expect(text(factoryReadFailure.message)).not.toExist(),
+      expect(role('button', { name: '+7d' })).toExist(),
     )
   })
 
@@ -913,8 +960,9 @@ describe('application view', () => {
           }),
         ],
         [
-          LoadFactoryInfo,
+          LoadFactoryInfo({ requestId: 2 }),
           Message.CompletedLoadFactoryInfo({
+            requestId: 2,
             info: testData.factoryInfo,
           }),
         ],
@@ -925,6 +973,45 @@ describe('application view', () => {
       expect(label('Deadline')).toHaveValue(''),
       expect(label('Challenge window in days')).toHaveValue('5'),
       expect(label('Milestone amounts in ETH')).toHaveValue(''),
+    )
+  })
+
+  test('renders vault split bar, dual rail, veto preview, and on-chain activity log', () => {
+    const detailWithActivity = {
+      ...testData.activeDetail,
+      milestones: testData.activeDetail.milestones.map(milestone =>
+        milestone.id === 1
+          ? modifyFields(milestone, {
+              windowEndsAt: () =>
+                testData.activeDetail.chainTimestamp + 100_000n,
+            })
+          : milestone,
+      ),
+      activity: [
+        {
+          id: `${testData.transactionHash}:0`,
+          kind: 'Delivered' as const,
+          blockNumber: 42n,
+          txHash: testData.transactionHash,
+          summary: 'Milestone #2 delivered',
+        },
+      ],
+    }
+    const activeWithActivityModel = modifyFields(testData.fundingModel, {
+      campaignDetail: () =>
+        CampaignDetailState.Ready({ detail: detailWithActivity }),
+    })
+
+    scene(
+      { update, view },
+      given(activeWithActivityModel),
+      resolveHoldDetailMounts(),
+      expect(text('Vault split')).toExist(),
+      expect(text(/Window elapsed/)).toExist(),
+      expect(text(/moves objection weight/)).toExist(),
+      expect(text('On-chain activity')).toExist(),
+      expect(text('Milestone #2 delivered')).toExist(),
+      expect(text('#42')).toExist(),
     )
   })
 })

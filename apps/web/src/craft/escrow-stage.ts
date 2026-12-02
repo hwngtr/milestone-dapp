@@ -1384,6 +1384,13 @@ const AMBIENT_HEARTBEAT_PERIOD_MS = 4_000
 const AMBIENT_HEARTBEAT_MIN_ALPHA = 0.12
 const AMBIENT_HEARTBEAT_MAX_ALPHA = 0.34
 const AMBIENT_FRAME_INTERVAL_MS = 40
+const RECEIPT_BURST_MS = 950
+
+interface ReceiptPacketBurst {
+  readonly startedAt: number
+  readonly targetMilestoneId: number | null
+  readonly direction: 'to-milestone' | 'to-settlement' | 'all'
+}
 
 /**
  * Computes the soft endpoint fade envelope (`0` at segment endpoints, `1` at midpoint)
@@ -1467,6 +1474,7 @@ const renderStageFlowParticles = (
   snapshot: EscrowStageSnapshot,
   now: number,
   focusKey: Option.Option<string>,
+  receiptBurst: ReceiptPacketBurst | null,
 ): void => {
   graphics.clear()
   const ambientColor = ambientAccentColor(snapshot, snapshot.theme)
@@ -1475,6 +1483,14 @@ const renderStageFlowParticles = (
     onNone: () => null,
     onSome: key => (key.startsWith('milestone-') ? key : null),
   })
+  const burstActive =
+    receiptBurst !== null && now - receiptBurst.startedAt < RECEIPT_BURST_MS
+  const burstProgress = burstActive
+    ? Math.min(
+        1,
+        Math.max(0, (now - receiptBurst.startedAt) / RECEIPT_BURST_MS),
+      )
+    : 0
 
   layout.milestones.forEach((milestone, milestoneIndex) => {
     const active = milestone.visualState === 'running'
@@ -1549,6 +1565,41 @@ const renderStageFlowParticles = (
           .fill({ color: edgeColor, alpha: baseDotAlpha * fade })
       },
     )
+
+    if (
+      burstActive &&
+      receiptBurst !== null &&
+      (receiptBurst.targetMilestoneId === null ||
+        milestone.milestoneId === receiptBurst.targetMilestoneId)
+    ) {
+      const burstColor = isPaper ? 0x3f5237 : 0x34d399
+      EffectArray.forEach(
+        EffectArray.makeBy(4, index => index),
+        packetIndex => {
+          const staggered = burstProgress * 1.25 - packetIndex * 0.08
+          if (staggered <= 0 || staggered >= 1) {
+            return
+          }
+          const mappedProgress =
+            receiptBurst.direction === 'to-milestone'
+              ? staggered * 0.5
+              : receiptBurst.direction === 'to-settlement'
+                ? 0.5 + staggered * 0.5
+                : staggered
+          const fade = Math.sin(Math.PI * staggered)
+          const point = stageFlowPoint(layout, milestone, mappedProgress)
+          const tailProgress = Math.max(0, mappedProgress - 0.045)
+          const tail = stageFlowPoint(layout, milestone, tailProgress)
+          graphics
+            .moveTo(tail.x, tail.y)
+            .lineTo(point.x, point.y)
+            .stroke({ width: 2, color: burstColor, alpha: 0.55 * fade })
+          graphics
+            .circle(point.x, point.y, 3.4)
+            .fill({ color: burstColor, alpha: 0.92 * fade })
+        },
+      )
+    }
   })
 }
 
@@ -1580,6 +1631,10 @@ export const MountEscrowStage = Mount.define('MountEscrowStage', {
       let previousSnapshot: Option.Option<EscrowStageSnapshot> = Option.none()
       let currentSnapshot: Option.Option<EscrowStageSnapshot> =
         parseEscrowStageSnapshot(element.getAttribute('data-escrow-snapshot'))
+      let receiptBurst: ReceiptPacketBurst | null = null
+      let highlightedMilestoneKey: string | null = null
+      let hoveredStageMilestoneKey: string | null = null
+      let selectedTimer: ReturnType<typeof setTimeout> | null = null
 
       const nodeEntries = new Map<string, NodeVisualEntry>()
       const exitingEntries = new Set<NodeVisualEntry>()
@@ -1983,6 +2038,11 @@ export const MountEscrowStage = Mount.define('MountEscrowStage', {
           const baseY = entry.targetY + entry.cachedHeight / 2
           const isAmbientFocus =
             ambientFocusKey !== undefined && entry.key === ambientFocusKey
+          const isLinkedHighlight =
+            (highlightedMilestoneKey !== null &&
+              entry.key === highlightedMilestoneKey) ||
+            (hoveredStageMilestoneKey !== null &&
+              entry.key === hoveredStageMilestoneKey)
 
           entry.shockwaveGraphics.clear()
           entry.badgeText.visible = false
@@ -2005,7 +2065,16 @@ export const MountEscrowStage = Mount.define('MountEscrowStage', {
             entry.container.alpha = 1
             entry.sweepFallbackGraphics.clear()
             clearNodeBlurFilter(entry)
-            if (isAmbientFocus) {
+            if (isLinkedHighlight) {
+              entry.glowGraphics
+                .clear()
+                .rect(-2, -2, entry.cachedWidth + 4, entry.cachedHeight + 4)
+                .stroke({
+                  width: 2,
+                  color: ambientColor,
+                  alpha: 0.72,
+                })
+            } else if (isAmbientFocus) {
               drawAmbientHeartbeat(entry)
             } else {
               entry.glowGraphics.clear()
@@ -2144,6 +2213,15 @@ export const MountEscrowStage = Mount.define('MountEscrowStage', {
           }
         })
 
+        if (
+          receiptBurst !== null &&
+          now - receiptBurst.startedAt >= RECEIPT_BURST_MS
+        ) {
+          receiptBurst = null
+        } else if (receiptBurst !== null) {
+          needsBurst = true
+        }
+
         if (reducedMotion) {
           flowGraphics.clear()
         } else if (
@@ -2156,6 +2234,7 @@ export const MountEscrowStage = Mount.define('MountEscrowStage', {
             currentSnapshot.value,
             now,
             maybeAmbientFocusKey,
+            receiptBurst,
           )
         }
 
@@ -2205,7 +2284,11 @@ export const MountEscrowStage = Mount.define('MountEscrowStage', {
           if (!canRenderStage()) {
             return
           }
-          const isBurstOnly = forceBurst || exitingEntries.size > 0
+          const isBurstOnly =
+            forceBurst ||
+            exitingEntries.size > 0 ||
+            (receiptBurst !== null &&
+              timestamp - receiptBurst.startedAt < RECEIPT_BURST_MS)
           const anyBurstWindow = Array.from(nodeEntries.values()).some(
             entry => {
               const elapsed = timestamp - entry.stateEnteredAt
@@ -2272,6 +2355,28 @@ export const MountEscrowStage = Mount.define('MountEscrowStage', {
         transitions.forEach(target => {
           spawnCompletionRingPortal(target, layout)
         })
+        const wasNotConfirmed = Option.match(previousSnapshot, {
+          onNone: () => false,
+          onSome: prev => prev.transaction.tag !== 'Confirmed',
+        })
+        if (wasNotConfirmed && next.transaction.tag === 'Confirmed') {
+          const intentTag = next.transaction.intentTag
+          const direction: ReceiptPacketBurst['direction'] =
+            intentTag === 'Release' ||
+            intentTag === 'Withdraw' ||
+            intentTag === 'ClaimRefund'
+              ? 'to-settlement'
+              : intentTag === 'Contribute' ||
+                  intentTag === 'Deliver' ||
+                  intentTag === 'Object'
+                ? 'to-milestone'
+                : 'all'
+          receiptBurst = {
+            startedAt: performance.now(),
+            targetMilestoneId: next.transaction.targetMilestoneId,
+            direction,
+          }
+        }
         previousSnapshot = Option.some(next)
 
         if (reducedMotion) {
@@ -2451,6 +2556,11 @@ export const MountEscrowStage = Mount.define('MountEscrowStage', {
           if (typeof MutationObserver === 'undefined') {
             return Option.none<MutationObserver>()
           }
+          const syncHighlightFromElement = (): void => {
+            const raw = element.getAttribute('data-highlighted-milestone') ?? ''
+            highlightedMilestoneKey = raw !== '' ? `milestone-${raw}` : null
+            scheduleRender(true)
+          }
           const observer = new MutationObserver(mutations => {
             if (disposed || viewState === 'Paused') {
               return
@@ -2460,14 +2570,25 @@ export const MountEscrowStage = Mount.define('MountEscrowStage', {
                 mutation.type === 'attributes' &&
                 mutation.attributeName === 'data-escrow-snapshot',
             )
+            const highlightChanged = mutations.some(
+              mutation =>
+                mutation.type === 'attributes' &&
+                mutation.attributeName === 'data-highlighted-milestone',
+            )
             if (snapshotChanged) {
               applySnapshotFromElement()
+            } else if (highlightChanged) {
+              syncHighlightFromElement()
             }
           })
           observer.observe(element, {
             attributes: true,
-            attributeFilter: ['data-escrow-snapshot'],
+            attributeFilter: [
+              'data-escrow-snapshot',
+              'data-highlighted-milestone',
+            ],
           })
+          syncHighlightFromElement()
           return Option.some(observer)
         }),
         maybeObserver =>
@@ -2477,6 +2598,110 @@ export const MountEscrowStage = Mount.define('MountEscrowStage', {
               onSome: observer => observer.disconnect(),
             })
           }),
+      )
+
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const hitTestMilestone = (
+            event: PointerEvent,
+          ): StageNodeBox | undefined => {
+            if (Option.isNone(currentLayout)) {
+              return undefined
+            }
+            const bounds = element.getBoundingClientRect()
+            const x = event.clientX - bounds.left
+            const y = event.clientY - bounds.top
+            return currentLayout.value.milestones.find(
+              box =>
+                box.milestoneId !== null &&
+                x >= box.x &&
+                x <= box.x + box.width &&
+                y >= box.y &&
+                y <= box.y + box.height,
+            )
+          }
+
+          const onPointerMove = (event: Event): void => {
+            if (
+              disposed ||
+              svgFallbackActive ||
+              !(event instanceof PointerEvent)
+            ) {
+              return
+            }
+            const hit = hitTestMilestone(event)
+            const nextKey = hit !== undefined ? hit.key : null
+            if (element instanceof HTMLElement) {
+              element.style.cursor = nextKey !== null ? 'pointer' : ''
+            }
+            if (nextKey !== hoveredStageMilestoneKey) {
+              hoveredStageMilestoneKey = nextKey
+              scheduleRender(true)
+            }
+          }
+
+          const onPointerLeave = (): void => {
+            if (element instanceof HTMLElement) {
+              element.style.cursor = ''
+            }
+            if (hoveredStageMilestoneKey !== null) {
+              hoveredStageMilestoneKey = null
+              scheduleRender(true)
+            }
+          }
+
+          const onPointerDown = (event: Event): void => {
+            if (
+              disposed ||
+              svgFallbackActive ||
+              !(event instanceof PointerEvent)
+            ) {
+              return
+            }
+            const hit = hitTestMilestone(event)
+            if (hit === undefined || hit.milestoneId === null) {
+              return
+            }
+            const target = document.getElementById(
+              `milestone-entry-${hit.milestoneId}`,
+            )
+            if (target !== null) {
+              target.scrollIntoView({
+                behavior: reducedMotion ? 'auto' : 'smooth',
+                block: 'center',
+              })
+              target.classList.add('is-stage-selected')
+              if (selectedTimer !== null) {
+                clearTimeout(selectedTimer)
+              }
+              selectedTimer = setTimeout(() => {
+                selectedTimer = null
+                target.classList.remove('is-stage-selected')
+              }, 1_200)
+            }
+          }
+
+          element.addEventListener('pointermove', onPointerMove, {
+            passive: true,
+          })
+          element.addEventListener('pointerleave', onPointerLeave, {
+            passive: true,
+          })
+          element.addEventListener('pointerdown', onPointerDown, {
+            passive: true,
+          })
+
+          return () => {
+            if (selectedTimer !== null) {
+              clearTimeout(selectedTimer)
+              selectedTimer = null
+            }
+            element.removeEventListener('pointermove', onPointerMove)
+            element.removeEventListener('pointerleave', onPointerLeave)
+            element.removeEventListener('pointerdown', onPointerDown)
+          }
+        }),
+        cleanup => Effect.sync(cleanup),
       )
 
       if (Option.isNone(currentLayout)) {
@@ -2623,8 +2848,19 @@ export const escrowStageView = (
       h.DataAttribute('stage-state', snapshot.visualState),
       h.DataAttribute('theme', snapshot.theme),
       h.DataAttribute('motion', model.motion),
+      h.DataAttribute(
+        'highlighted-milestone',
+        Option.match(model.maybeHighlightedMilestoneId, {
+          onNone: () => '',
+          onSome: id => String(id),
+        }),
+      ),
     ],
     [
+      h.span([h.Class('corner-bracket cb-tl'), h.AriaHidden(true)]),
+      h.span([h.Class('corner-bracket cb-tr'), h.AriaHidden(true)]),
+      h.span([h.Class('corner-bracket cb-bl'), h.AriaHidden(true)]),
+      h.span([h.Class('corner-bracket cb-br'), h.AriaHidden(true)]),
       h.canvas([
         h.Class('escrow-stage-dot-grid'),
         h.AriaHidden(true),

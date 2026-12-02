@@ -13,6 +13,7 @@ import {
   CampaignSummary,
   EvidenceHash,
   FactoryInfo,
+  FactoryInfoState,
   Milestone,
   MilestoneStatus,
   type Model,
@@ -100,6 +101,7 @@ const fundingDetail = CampaignDetail.make({
       donorObjected: false,
     }),
   ],
+  activity: [],
 })
 
 const activeDetail = CampaignDetail.make({
@@ -146,6 +148,7 @@ const activeDetail = CampaignDetail.make({
       donorObjected: false,
     }),
   ],
+  activity: [],
 })
 
 const failedDetail = CampaignDetail.make({
@@ -158,6 +161,7 @@ const failedDetail = CampaignDetail.make({
   creatorWithdrawableAmount: 0n,
   chainTimestamp: campaignSummary.deadline,
   milestones: fundingDetail.milestones,
+  activity: [],
 })
 
 const canceledDetail = modifyFields(activeDetail, {
@@ -203,7 +207,7 @@ const creatorSnapshot = WalletSnapshot.make({
 const initialModel = init(testConfig).model
 const connectedModel: Model = modifyFields(initialModel, {
   wallet: () => WalletState.Connected(donorSnapshot),
-  maybeFactoryInfo: () => Option.some(factoryInfo),
+  factoryInfo: () => FactoryInfoState.Ready({ info: factoryInfo }),
   campaigns: () => CampaignListState.Ready({ campaigns: [campaignListing] }),
 })
 
