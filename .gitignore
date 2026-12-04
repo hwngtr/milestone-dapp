@@ -22,3 +22,11 @@ apps/web/.env.local
 scripts/*
 !scripts/e2e-local.cjs
 .anvil-state.json
+.deps/
+.ratchet/
+artifacts/
+*.pptx
+Remix Local Deployment Guide.md
+apps/web/AGENTS.md
+apps/web/FOLDKIT.md
+apps/web/.mcp.json

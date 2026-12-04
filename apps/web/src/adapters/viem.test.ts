@@ -290,6 +290,9 @@ describe('submit transaction account boundary', () => {
           result: options.receipt === undefined ? null : options.receipt,
         }
       }
+      if (method === 'anvil_dropTransaction') {
+        return { result: null }
+      }
       return { error: { code: -32601, message: `Unexpected method ${method}` } }
     })
 
@@ -394,6 +397,25 @@ describe('submit transaction account boundary', () => {
     )
     expect(rpc.requests.map(({ method }) => method)).not.toContain(
       'eth_getTransactionCount',
+    )
+  })
+
+  test('fails immediately when an unmined local Anvil tx is stuck behind a stale nonce', async () => {
+    const rpc = stubAnvilRpc({
+      pendingNonce: 3,
+      expectedNonce: 0,
+      receipt: null,
+    })
+    const chain = makeChainService(testData.config)
+
+    const error = await Effect.runPromise(
+      Effect.flip(chain.waitForReceipt(hash)),
+    )
+
+    expect(error.code).toBe('WALLET_REQUEST_FAILED')
+    expect(error.message).toMatch(/nonce #3.*nonce #0/i)
+    expect(rpc.requests.map(({ method }) => method)).toContain(
+      'anvil_dropTransaction',
     )
   })
 

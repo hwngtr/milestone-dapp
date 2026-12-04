@@ -151,6 +151,7 @@ const campaignRow = (
               h.button(
                 [
                   h.Class('campaign-open'),
+                  h.Title(summary.title),
                   h.OnClick(
                     Message.SelectedCampaign({ address: summary.address }),
                   ),
@@ -471,7 +472,9 @@ const createCampaignForm = (model: Model, h: HtmlBuilder<Message>): Html => {
         h.input([
           h.Id('create-deadline'),
           h.Name('deadline'),
-          h.Type('datetime-local'),
+          h.Type('text'),
+          h.Placeholder('DD/MM/YYYY HH:mm'),
+          h.Autocomplete('off'),
           h.Value(form.deadline),
           h.Disabled(formLocked),
           h.Required(true),

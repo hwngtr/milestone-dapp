@@ -723,7 +723,7 @@ const computeStageLayout = (
   const middleStartY = (height - stackHeight) / 2
   const middleCenterX = padX + poolWidth + 36 + middleAvailable / 2
 
-  const milestoneBoxes = EffectArray.map(displayMilestones, (item, index) => {
+  const uniformMilestoneW = displayMilestones.reduce((maxW, item) => {
     const textW = Math.max(
       estimateTextWidth(item.title, 12),
       estimateTextWidth(item.subtitle, 10),
@@ -733,19 +733,22 @@ const computeStageLayout = (
       148,
       Math.min(middleAvailable, Math.round(textW + 30 + completedBonus)),
     )
-    return {
-      key: item.key,
-      title: item.title,
-      subtitle: item.subtitle,
-      visualState: item.visualState,
-      milestoneId: item.milestoneId,
-      progressRatio: item.progressRatio,
-      x: Math.round(middleCenterX - boxW / 2),
-      y: Math.round(middleStartY + index * (cardHeight + gapY)),
-      width: boxW,
-      height: cardHeight,
-    }
-  })
+    return Math.max(maxW, boxW)
+  }, 148)
+  const milestoneX = Math.round(middleCenterX - uniformMilestoneW / 2)
+
+  const milestoneBoxes = EffectArray.map(displayMilestones, (item, index) => ({
+    key: item.key,
+    title: item.title,
+    subtitle: item.subtitle,
+    visualState: item.visualState,
+    milestoneId: item.milestoneId,
+    progressRatio: item.progressRatio,
+    x: milestoneX,
+    y: Math.round(middleStartY + index * (cardHeight + gapY)),
+    width: uniformMilestoneW,
+    height: cardHeight,
+  }))
 
   return {
     width,
@@ -1018,7 +1021,7 @@ const createNodeEntry = (
   const titleText = new Text({
     text: box.title,
     style: {
-      fontFamily: "'IBM Plex Mono', monospace",
+      fontFamily: "'JetBrains Mono', 'IBM Plex Mono', monospace",
       fontSize: 11,
       fontWeight: '600',
       fill: palette.textPrimary,
@@ -1029,7 +1032,7 @@ const createNodeEntry = (
   const metricText = new Text({
     text: box.subtitle,
     style: {
-      fontFamily: "'IBM Plex Mono', monospace",
+      fontFamily: "'JetBrains Mono', 'IBM Plex Mono', monospace",
       fontSize: 10,
       fontWeight: '400',
       fill: palette.textMuted,
@@ -1040,7 +1043,7 @@ const createNodeEntry = (
   const badgeText = new Text({
     text: '',
     style: {
-      fontFamily: "'IBM Plex Mono', monospace",
+      fontFamily: "'JetBrains Mono', 'IBM Plex Mono', monospace",
       fontSize: 10,
       fontWeight: '700',
       fill: '#ef4444',
@@ -1502,12 +1505,16 @@ const renderStageFlowParticles = (
           const progress =
             (now / 1_800 + milestoneIndex * 0.17 + particleIndex / 5) % 1
           const point = stageFlowPoint(layout, milestone, progress)
-          const tail = stageFlowPoint(layout, milestone, (progress + 0.965) % 1)
-          graphics.moveTo(tail.x, tail.y).lineTo(point.x, point.y).stroke({
-            width: 1.5,
-            color,
-            alpha: 0.45,
-          })
+          const segmentStart = progress < 0.5 ? 0 : 0.5
+          const tailProgress = Math.max(segmentStart, progress - 0.035)
+          const tail = stageFlowPoint(layout, milestone, tailProgress)
+          if (progress > segmentStart) {
+            graphics.moveTo(tail.x, tail.y).lineTo(point.x, point.y).stroke({
+              width: 1.5,
+              color,
+              alpha: 0.45,
+            })
+          }
           graphics.circle(point.x, point.y, 3.2).fill({ color, alpha: 0.9 })
         },
       )
@@ -1588,12 +1595,15 @@ const renderStageFlowParticles = (
                 : staggered
           const fade = Math.sin(Math.PI * staggered)
           const point = stageFlowPoint(layout, milestone, mappedProgress)
-          const tailProgress = Math.max(0, mappedProgress - 0.045)
+          const segmentStart = mappedProgress < 0.5 ? 0 : 0.5
+          const tailProgress = Math.max(segmentStart, mappedProgress - 0.045)
           const tail = stageFlowPoint(layout, milestone, tailProgress)
-          graphics
-            .moveTo(tail.x, tail.y)
-            .lineTo(point.x, point.y)
-            .stroke({ width: 2, color: burstColor, alpha: 0.55 * fade })
+          if (mappedProgress > segmentStart) {
+            graphics
+              .moveTo(tail.x, tail.y)
+              .lineTo(point.x, point.y)
+              .stroke({ width: 2, color: burstColor, alpha: 0.55 * fade })
+          }
           graphics
             .circle(point.x, point.y, 3.4)
             .fill({ color: burstColor, alpha: 0.92 * fade })
@@ -1781,7 +1791,7 @@ export const MountEscrowStage = Mount.define('MountEscrowStage', {
       const txBadgeText = new Text({
         text: '',
         style: {
-          fontFamily: "'IBM Plex Mono', monospace",
+          fontFamily: "'JetBrains Mono', 'IBM Plex Mono', monospace",
           fontSize: 10,
           fontWeight: '600',
           fill: '#f1efe8',
@@ -1940,6 +1950,13 @@ export const MountEscrowStage = Mount.define('MountEscrowStage', {
               clearNodeBlurFilter(existing)
             }
           }
+          existing.targetX = box.x
+          existing.targetY = box.y
+          existing.container.pivot.set(box.width / 2, box.height / 2)
+          existing.container.position.set(
+            box.x + box.width / 2,
+            box.y + box.height / 2,
+          )
           const needsRebuild =
             existing.cachedWidth !== box.width ||
             existing.cachedHeight !== box.height ||
@@ -2204,6 +2221,7 @@ export const MountEscrowStage = Mount.define('MountEscrowStage', {
               entry.container.position.set(baseX, baseY)
               entry.container.rotation = 0
               entry.container.scale.set(1)
+              entry.container.alpha = 1
               if (isAmbientFocus) {
                 drawAmbientHeartbeat(entry)
               } else {

@@ -27,7 +27,9 @@ import {
   challengeWindowElapsedPercent,
   effectiveCampaignStatus,
   formatDeadlineInput,
+  formatTimestamp,
   isWriteLocked,
+  parseDeadline,
   vaultSplit,
   vetoImpactPreview,
 } from './domain'
@@ -673,9 +675,9 @@ describe('root update', () => {
       testData.factoryInfo.chainTimestamp,
       1,
     )
-    const expectedDeadline = BigInt(
-      Math.floor(Date.parse(deadlineInput) / 1000),
-    )
+    const parsedDeadline = parseDeadline(deadlineInput)
+    expect(Option.isSome(parsedDeadline)).toBe(true)
+    const expectedDeadline = Option.getOrElse(parsedDeadline, () => 0n)
 
     story(
       update,
@@ -1817,5 +1819,76 @@ describe('root update', () => {
         split.lockedDepositWei,
     )
     expect(split.totalEthWei).toBeGreaterThan(0n)
+  })
+
+  test('canceling a stuck signing transaction unlocks writes and ignores late completions', () => {
+    const validModel = modifyFields(testData.connectedModel, {
+      createForm: form =>
+        modifyFields(form, {
+          title: () => 'Tool library',
+          goalEth: () => '10',
+          deadline: () => futureDeadline,
+          milestoneAmountsEth: () => '4, 3, 3',
+        }),
+    })
+    const signing = update(validModel, Message.SubmittedCreateCampaign())
+    expect(signing.model.transaction._tag).toBe('Signing')
+
+    const canceled = update(
+      signing.model,
+      Message.ClickedCancelTransactionWait(),
+    )
+    expect(canceled.model.transaction._tag).toBe('Idle')
+    expect(canceled.model.transactionRequestId).toBe(
+      signing.model.transactionRequestId + 1,
+    )
+
+    if (signing.model.transaction._tag !== 'Signing') {
+      throw new Error('Expected Signing transaction state')
+    }
+    const staleReply = update(
+      canceled.model,
+      Message.CompletedSubmitTransaction({
+        requestId: signing.model.transactionRequestId,
+        intent: signing.model.transaction.intent,
+        hash: testData.transactionHash,
+      }),
+    )
+    expect(staleReply.model.transaction._tag).toBe('Idle')
+  })
+
+  test('stale-nonce receipt failure unlocks writes with Failed state', () => {
+    const failed = update(
+      testData.pendingModel,
+      Message.FailedWaitForReceipt({
+        requestId: testData.pendingModel.transactionRequestId,
+        intent: testData.pendingIntent,
+        hash: testData.transactionHash,
+        error: {
+          operation: 'wait for transaction receipt',
+          code: 'WALLET_REQUEST_FAILED',
+          message:
+            'MetaMask submitted nonce #3, but local Anvil expects nonce #0.',
+          retryable: true,
+        },
+      }),
+    )
+    expect(failed.model.transaction._tag).toBe('Failed')
+    expect(isWriteLocked(failed.model.transaction)).toBe(false)
+  })
+
+  test('formatTimestamp formats dates in DD/MM/YYYY HH:mm', () => {
+    const sample = BigInt(
+      Math.floor(new Date(2026, 11, 2, 18, 5).getTime() / 1_000),
+    )
+    expect(formatTimestamp(sample)).toBe('02/12/2026 18:05')
+  })
+
+  test('parseDeadline parses DD/MM/YYYY HH:mm and rejects invalid calendar dates', () => {
+    const expected = BigInt(
+      Math.floor(new Date(2026, 11, 15, 14, 30).getTime() / 1_000),
+    )
+    expect(parseDeadline('15/12/2026 14:30')).toEqual(Option.some(expected))
+    expect(parseDeadline('31/02/2026 14:30')).toEqual(Option.none())
   })
 })

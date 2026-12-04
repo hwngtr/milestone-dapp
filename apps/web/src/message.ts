@@ -106,6 +106,7 @@ export const Message = defineMessageUnion({
     error: ActionError,
   },
   ClickedRetryReceipt: {},
+  ClickedCancelTransactionWait: {},
   DismissedTransactionFeedback: {},
   ToggledTheme: {},
   HydratedShellPreferences: { theme: SurfaceTheme, motion: MotionPreference },

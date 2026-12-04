@@ -581,6 +581,10 @@ export const contractProofDrawerView = (
       h.AriaLabel('Campaign.sol contract proof drawer'),
     ],
     [
+      h.span([h.Class('corner-bracket cb-tl'), h.AriaHidden(true)]),
+      h.span([h.Class('corner-bracket cb-tr'), h.AriaHidden(true)]),
+      h.span([h.Class('corner-bracket cb-bl'), h.AriaHidden(true)]),
+      h.span([h.Class('corner-bracket cb-br'), h.AriaHidden(true)]),
       h.header(
         [h.Class('proof-drawer-header')],
         [

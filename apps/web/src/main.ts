@@ -874,7 +874,9 @@ export const update = (model: Model, message: Message) =>
       return {
         model: modifyFields(model, {
           transaction: () =>
-            TransactionState.ReceiptUnknown({ intent, hash, error }),
+            error.code === 'WALLET_REQUEST_FAILED'
+              ? TransactionState.Failed({ intent, error })
+              : TransactionState.ReceiptUnknown({ intent, hash, error }),
         }),
       }
     },
@@ -894,6 +896,32 @@ export const update = (model: Model, message: Message) =>
               hash,
             }),
           ],
+        }),
+        Confirmed: () => ({ model }),
+        Reverted: () => ({ model }),
+        WalletRejected: () => ({ model }),
+        Failed: () => ({ model }),
+      }),
+    ClickedCancelTransactionWait: () =>
+      TransactionState.match(model.transaction, {
+        Idle: () => ({ model }),
+        Signing: () => ({
+          model: modifyFields(model, {
+            transactionRequestId: id => id + 1,
+            transaction: () => TransactionState.Idle(),
+          }),
+        }),
+        Pending: () => ({
+          model: modifyFields(model, {
+            transactionRequestId: id => id + 1,
+            transaction: () => TransactionState.Idle(),
+          }),
+        }),
+        ReceiptUnknown: () => ({
+          model: modifyFields(model, {
+            transactionRequestId: id => id + 1,
+            transaction: () => TransactionState.Idle(),
+          }),
         }),
         Confirmed: () => ({ model }),
         Reverted: () => ({ model }),

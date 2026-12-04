@@ -1014,4 +1014,36 @@ describe('application view', () => {
       expect(text('#42')).toExist(),
     )
   })
+
+  test('canceling a stuck signing transaction unlocks the create campaign form', () => {
+    const createIntent = TransactionIntent.CreateCampaign({
+      title: 'Tool library',
+      goal: 10_000_000_000_000_000_000n,
+      deadline: BigInt(Math.floor(new Date(futureDeadline).getTime() / 1_000)),
+      challengeWindow: 604_800n,
+      milestoneAmounts: [
+        4_000_000_000_000_000_000n,
+        3_000_000_000_000_000_000n,
+        3_000_000_000_000_000_000n,
+      ],
+    })
+    const signingModel = modifyFields(testData.connectedModel, {
+      transactionRequestId: () => 1,
+      transaction: () =>
+        TransactionState.Signing({
+          intent: createIntent,
+          expectedAccount: testData.donorSnapshot.account,
+        }),
+    })
+    scene(
+      { update, view },
+      given(signingModel),
+      resolveShellMounts(),
+      expect(label('Title')).toBeDisabled(),
+      expect(role('button', { name: 'Cancel wait' })).toExist(),
+      click(role('button', { name: 'Cancel wait' })),
+      expect(label('Title')).not.toBeDisabled(),
+      expect(role('button', { name: 'Create campaign' })).not.toBeDisabled(),
+    )
+  })
 })

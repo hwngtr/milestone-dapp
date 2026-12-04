@@ -49,16 +49,64 @@ export const parseEth = (input: string): Option.Option<bigint> => {
   )
 }
 
+const DMY_DEADLINE_PATTERN =
+  /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[\sT]+(\d{1,2}):(\d{2}))?$/
+
+const ISO_DEADLINE_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2}))?$/
+
+const buildLocalUnixSeconds = (
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second = 0,
+): Option.Option<bigint> => {
+  const date = new Date(year, month - 1, day, hour, minute, second, 0)
+  if (
+    Number.isNaN(date.getTime()) ||
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day ||
+    date.getHours() !== hour ||
+    date.getMinutes() !== minute ||
+    date.getSeconds() !== second
+  ) {
+    return Option.none()
+  }
+  return Option.some(BigInt(Math.floor(date.getTime() / 1000)))
+}
+
 /**
- * Converts a datetime-local value into Unix seconds.
+ * Converts a `DD/MM/YYYY HH:mm` (or `D/M/YYYY`, or ISO `YYYY-MM-DDTHH:mm`) local deadline into Unix seconds.
  * @param value Local calendar value entered by the user.
  */
 export const parseDeadline = (value: string): Option.Option<bigint> => {
-  const milliseconds = Date.parse(value)
-  if (Number.isNaN(milliseconds)) {
-    return Option.none()
+  const trimmed = value.trim()
+  const dmyMatch = DMY_DEADLINE_PATTERN.exec(trimmed)
+  if (dmyMatch !== null) {
+    const day = Number(dmyMatch[1])
+    const month = Number(dmyMatch[2])
+    const year = Number(dmyMatch[3])
+    const hour = dmyMatch[4] === undefined ? 0 : Number(dmyMatch[4])
+    const minute = dmyMatch[5] === undefined ? 0 : Number(dmyMatch[5])
+    return buildLocalUnixSeconds(year, month, day, hour, minute)
   }
-  return Option.some(BigInt(Math.floor(milliseconds / 1000)))
+
+  const isoMatch = ISO_DEADLINE_PATTERN.exec(trimmed)
+  if (isoMatch !== null) {
+    return buildLocalUnixSeconds(
+      Number(isoMatch[1]),
+      Number(isoMatch[2]),
+      Number(isoMatch[3]),
+      Number(isoMatch[4]),
+      Number(isoMatch[5]),
+      isoMatch[6] === undefined ? 0 : Number(isoMatch[6]),
+    )
+  }
+
+  return Option.none()
 }
 
 /**
@@ -439,20 +487,14 @@ export const formatEth = (value: bigint): string => {
 }
 
 /**
- * Formats a Unix timestamp for display only.
+ * Formats a Unix timestamp in `DD/MM/YYYY HH:mm` (24-hour local time) for display.
  * @param value Unix seconds.
  */
-export const formatTimestamp = (value: bigint): string =>
-  timestampFormat.format(new Date(Number(value) * 1000))
-
-const timestampFormat = new Intl.DateTimeFormat('en-GB', {
-  day: 'numeric',
-  month: 'short',
-  year: 'numeric',
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
-})
+export const formatTimestamp = (value: bigint): string => {
+  const date = new Date(Number(value) * 1000)
+  const pad2 = (part: number): string => String(part).padStart(2, '0')
+  return `${pad2(date.getDate())}/${pad2(date.getMonth() + 1)}/${date.getFullYear()} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`
+}
 
 const durationUnits: ReadonlyArray<readonly [bigint, string, string]> = [
   [SECONDS_PER_DAY, ' day', ' days'],
@@ -593,19 +635,15 @@ export const quorumPercent = (
       )
 
 /**
- * Formats a chain-relative deadline (`chainTimestamp + offsetDays`) for a datetime-local input.
+ * Formats a chain-relative deadline (`chainTimestamp + offsetDays`) in `DD/MM/YYYY HH:mm` for the deadline input.
  * @param chainTimestamp Latest chain block timestamp in seconds.
  * @param offsetDays Whole days after chain time.
  */
 export const formatDeadlineInput = (
   chainTimestamp: bigint,
   offsetDays: number,
-): string => {
-  const targetSeconds = chainTimestamp + BigInt(offsetDays) * SECONDS_PER_DAY
-  const date = new Date(Number(targetSeconds) * 1000)
-  const pad2 = (part: number): string => String(part).padStart(2, '0')
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}`
-}
+): string =>
+  formatTimestamp(chainTimestamp + BigInt(offsetDays) * SECONDS_PER_DAY)
 
 /** Display segment inside the creation-form milestone tally bar. */
 export interface TallySegment {

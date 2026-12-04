@@ -12,6 +12,7 @@ import {
   type ParseEventLogsReturnType,
   type PublicClient,
   createPublicClient,
+  createTestClient,
   createWalletClient,
   custom,
   defineChain,
@@ -1215,12 +1216,72 @@ export const makeChainService = (config: AppConfig): ChainService => {
 
   const waitForReceipt: ChainService['waitForReceipt'] = hash =>
     Effect.gen(function* () {
+      const isLocalAnvil = config.chainId === 31337
+      if (isLocalAnvil) {
+        const maybeExistingReceipt = yield* Effect.tryPromise({
+          try: () => publicClient.getTransactionReceipt({ hash }),
+          catch: () => undefined,
+        }).pipe(
+          Effect.map(receipt => Option.some(receipt)),
+          Effect.catch(() => Effect.succeed(Option.none())),
+        )
+        if (Option.isSome(maybeExistingReceipt)) {
+          return yield* parseTransactionReceipt(
+            hash,
+            maybeExistingReceipt.value,
+          )
+        }
+        const maybePendingTx = yield* Effect.tryPromise({
+          try: () => publicClient.getTransaction({ hash }),
+          catch: () => undefined,
+        }).pipe(
+          Effect.map(tx => Option.some(tx)),
+          Effect.catch(() => Effect.succeed(Option.none())),
+        )
+        if (
+          Option.isSome(maybePendingTx) &&
+          maybePendingTx.value.blockNumber === null
+        ) {
+          const tx = maybePendingTx.value
+          const maybeExpectedNonce = yield* Effect.tryPromise({
+            try: () =>
+              publicClient.getTransactionCount({
+                address: tx.from,
+                blockTag: 'latest',
+              }),
+            catch: () => undefined,
+          }).pipe(
+            Effect.map(nonce => Option.some(nonce)),
+            Effect.catch(() => Effect.succeed(Option.none())),
+          )
+          if (
+            Option.isSome(maybeExpectedNonce) &&
+            tx.nonce > maybeExpectedNonce.value
+          ) {
+            const anvilClient = createTestClient({
+              chain,
+              mode: 'anvil',
+              transport: http(config.rpcUrl),
+            })
+            yield* Effect.tryPromise({
+              try: () => anvilClient.dropTransaction({ hash }),
+              catch: () => undefined,
+            }).pipe(Effect.ignore)
+            return yield* Effect.fail<ActionError>({
+              operation: 'wait for transaction receipt',
+              code: 'WALLET_REQUEST_FAILED',
+              message: `MetaMask submitted nonce #${tx.nonce}, but local Anvil expects nonce #${maybeExpectedNonce.value} (likely after an Anvil reset). The queued transaction was dropped from Anvil. In MetaMask, open Settings > Advanced > Clear activity tab data, then retry.`,
+              retryable: true,
+            })
+          }
+        }
+      }
       const receipt = yield* Effect.tryPromise({
         try: () =>
           publicClient.waitForTransactionReceipt({
             hash,
-            pollingInterval: config.chainId === 31337 ? 250 : 2_000,
-            timeout: 300_000,
+            pollingInterval: isLocalAnvil ? 250 : 2_000,
+            timeout: isLocalAnvil ? 20_000 : 300_000,
           }),
         catch: (cause: unknown): ActionError =>
           /timed out|timeout|not found/i.test(inspectError(cause).text)
