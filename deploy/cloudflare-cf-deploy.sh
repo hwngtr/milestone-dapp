@@ -18,7 +18,7 @@ PROJECT="milestone-dapp"
 # Default: dRPC Sepolia (supports the app's multi-block eth_getLogs scan).
 # Alchemy free tier caps eth_getLogs at 10 blocks, which breaks the ledger read;
 # override with SEPOLIA_RPC_URL if using a paid RPC.
-RPC_URL="${SEPOLIA_RPC_URL:-https://sepolia.drpc.org}"
+RPC_URL="${SEPOLIA_RPC_URL:-https://ethereum-sepolia-rpc.publicnode.com}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
