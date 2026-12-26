@@ -78,7 +78,7 @@ URL="$(wrangler pages deploy apps/web/dist --project-name "$PROJECT" --branch ma
 echo "pages url: ${URL:-unknown (see log)}"
 
 echo "== 4. Attach custom domain $DOMAIN (API; requires DNS:Edit + Zone:Read)"
-ACCT_ID="${CLOUDFLARE_ACCOUNT_ID:-}"
+ACCT_ID="${CLOUDFLARE_ACCOUNT_ID:-cc885ee90aa0a043b3921c4fc79ff6d0}"
 if [ -z "$ACCT_ID" ]; then
   ACCT_ID="$(curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
     "https://api.cloudflare.com/client/v4/accounts" \
