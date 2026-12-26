@@ -40,9 +40,28 @@ DEPLOY_OUT="$(forge script deploy/DeployFactory.s.sol \
 echo "$DEPLOY_OUT" | tail -20
 FACTORY="$(printf '%s' "$DEPLOY_OUT" | grep -m1 'CampaignFactory:' | awk '{print $2}')"
 [ -n "${FACTORY:-}" ] || { echo "Failed to parse factory address from deploy output"; exit 1; }
-# Deployment block: newest block that touched the factory (log scan fallback).
-DEPLOYMENT_BLOCK="$(cast block-number --rpc-url "$RPC_URL")"
-echo "factory: $FACTORY  deployment_block(approx): $DEPLOYMENT_BLOCK"
+# Exact deployment block from forge's broadcast artifact (contractAddress match).
+DEPLOYMENT_BLOCK="$(python3 - "$FACTORY" <<'PY'
+import glob, json, sys
+target = sys.argv[1].lower()
+for path in sorted(glob.glob("broadcast/DeployFactory.s.sol/*/run-latest.json"), reverse=True):
+    try:
+        data = json.load(open(path))
+    except Exception:
+        continue
+    # forge writes blockNumber in receipts (hex), matched to the tx by hash.
+    by_hash = {r.get("transactionHash"): r for r in data.get("receipts", [])}
+    for tx in data.get("transactions", []):
+        if (tx.get("contractAddress") or "").lower() == target:
+            receipt = by_hash.get(tx.get("hash"))
+            if receipt and receipt.get("blockNumber"):
+                print(int(receipt["blockNumber"], 16))
+                sys.exit(0)
+sys.exit("factory not found in broadcast artifacts")
+PY
+)"
+[ -n "${DEPLOYMENT_BLOCK:-}" ] || { echo "Failed to parse deployment block"; exit 1; }
+echo "factory: $FACTORY  deployment_block: $DEPLOYMENT_BLOCK"
 
 echo "== 2. Build frontend against Sepolia factory"
 VITE_RPC_URL="$RPC_URL" VITE_CHAIN_ID=11155111 \
