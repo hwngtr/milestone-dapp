@@ -4,6 +4,11 @@ Current Topics in CS individual project at VGU. Weeks 1-2 delivered the proposal
 analysis, and the architecture. Weeks 3-4 delivered the contracts and hardening. Weeks 5-6
 delivered the Foldkit web client.
 
+**Live demo:** https://milestone.hwngtr.dev — Ethereum Sepolia, factory
+`0x0dFA9D59895066aD03465ec473fE52787D0b6d59` deployed in block `12418765`, RPC
+`https://sepolia.drpc.org`. Cloudflare Pages project `milestone-dapp`
+(`deploy/cloudflare-cf-deploy.sh`).
+
 **Claim:** Crowdfunding holds donor money in a contract and releases it one milestone at a time.
 Donors can object and claim refunds. No privileged key can move the funds.
 
