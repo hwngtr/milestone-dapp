@@ -15,6 +15,7 @@
 set -euo pipefail
 
 PROJECT="milestone-dapp"
+# Default: Alchemy Sepolia (key from user's dashboard). Override with SEPOLIA_RPC_URL.
 RPC_URL="${SEPOLIA_RPC_URL:-https://sepolia.drpc.org}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
