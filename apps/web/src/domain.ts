@@ -868,7 +868,9 @@ export interface VaultSplit {
 export const vaultSplit = (detail: CampaignDetail): VaultSplit => {
   const status = effectiveCampaignStatus(detail)._tag
   const isRefundable = status === 'Failed' || status === 'Canceled'
-  const creatorCreditWei = detail.creatorWithdrawableAmount
+  // Creator credit is stored after release but withdraw() is blocked unless Completed;
+  // in Failed/Canceled it is frozen and the same raised funds are refundable to donors.
+  const creatorCreditWei = isRefundable ? 0n : detail.creatorWithdrawableAmount
   const refundableWei = isRefundable ? detail.totalRaised : 0n
   const inEscrowWei = isRefundable
     ? 0n

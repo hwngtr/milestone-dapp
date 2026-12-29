@@ -1821,6 +1821,17 @@ describe('root update', () => {
     expect(split.totalEthWei).toBeGreaterThan(0n)
   })
 
+  test('vaultSplit does not double-count frozen creator credit in canceled campaigns', () => {
+    const canceledWithCredit = modifyFields(testData.canceledDetail, {
+      creatorWithdrawableAmount: () => 4_000_000_000_000_000_000n,
+    })
+    const split = vaultSplit(canceledWithCredit)
+    expect(split.creatorCreditWei).toBe(0n)
+    expect(split.refundableWei).toBe(canceledWithCredit.totalRaised)
+    expect(split.lockedDepositWei).toBe(canceledWithCredit.lockedDeposit)
+    expect(split.totalEthWei).toBe(10_100_000_000_000_000_000n)
+  })
+
   test('canceling a stuck signing transaction unlocks writes and ignores late completions', () => {
     const validModel = modifyFields(testData.connectedModel, {
       createForm: form =>
